@@ -5,10 +5,11 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  name_add_mac_suffix: false
   min_version: 2026.12.2
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.1.0"
+    version: "0.2.0"
   on_boot:
     priority: 350
     then:
@@ -33,26 +34,31 @@ psram:
   speed: 80MHz
 
 external_components:
-  - source: github://JonathanBourassa/esphome-xiao-decora@main
+  - source: github://JonathanBourassa/esphome-xiao-decora@7fa89734825ceb368c2a10203b10b979fb11da71
     components: [axs5106l, decora_ui]
 decora_ui:
   radio_id: radio
+  manage_ota: true
 
-dashboard_import:
-  package_import_url: github://JonathanBourassa/esphome-xiao-decora/decora.yaml@main
-  import_full_config: false
-
+# Uses the standard ESPHome Device Builder Wi-Fi secrets.
 wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
   id: radio
   reboot_timeout: 0s
   ap:
     ssid: Decora-Setup
     ap_timeout: 20s
 captive_portal:
+provisioning:
+  timeout: 15min
 ota:
   - platform: esphome
-    encryption: {}
+    # Enables runtime auth. decora_ui sets a random password before Wi-Fi starts.
+    password: ""
 api:
+  # Pair with Home Assistant first. Builder can then insert this device's key.
+  encryption:
   reboot_timeout: 0s
   actions:
     - action: sync
