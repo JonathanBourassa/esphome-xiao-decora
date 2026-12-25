@@ -1,0 +1,149 @@
+blueprint:
+  name: XIAO Decora - pair a room
+  description: >
+    Pick the satellite, its speaker and the Music Assistant player for this room.
+    Use one automation per panel. Edit the choices here to move a remote.
+  domain: automation
+  input:
+    panel:
+      name: XIAO Command event
+      selector:
+        entity:
+          filter:
+            - domain: event
+              integration: esphome
+    feedback:
+      name: Panel sync action
+      description: Match the ESPHome action shown in Developer Tools for this panel.
+      default: esphome.xiao_decora_sync
+      selector:
+        text:
+    satellite:
+      name: Voice satellite
+      selector:
+        entity:
+          filter:
+            - domain: assist_satellite
+    speaker:
+      name: Satellite speaker for regular volume
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+    player:
+      name: Music Assistant player on the same speaker
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: music_assistant
+    mic:
+      name: Optional microphone mute switch (on means muted)
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: switch
+    start:
+      name: Optional action when tapping the circle
+      description: >
+        The default starts a conversation. For a satellite without that feature,
+        select its Start Assist button or a script here.
+      default:
+        - action: assist_satellite.start_conversation
+          target:
+            entity_id: "{{ satellite }}"
+          data:
+            start_message: "Je vous écoute."
+      selector:
+        action:
+    room:
+      name: Short room label
+      default: ORDINATEUR
+      selector:
+        text:
+
+mode: parallel
+max: 10
+variables:
+  panel: !input panel
+  feedback: !input feedback
+  satellite: !input satellite
+  speaker: !input speaker
+  player: !input player
+  mic: !input mic
+  room: !input room
+trigger_variables:
+  mute_entity: !input mic
+triggers:
+  - trigger: template
+    value_template: "{{ mute_entity != '' and is_state(mute_entity, 'on') }}"
+    id: muted
+  - trigger: template
+    value_template: "{{ mute_entity != '' and is_state(mute_entity, 'off') }}"
+    id: unmuted
+  - trigger: state
+    entity_id: !input panel
+    id: tap
+  - trigger: state
+    entity_id: !input satellite
+    id: status
+  - trigger: state
+    entity_id: !input player
+    id: music
+  - trigger: state
+    entity_id: !input speaker
+    id: speaker
+  - trigger: time_pattern
+    seconds: "/20"
+    id: heartbeat
+actions:
+  - if:
+      - condition: trigger
+        id: tap
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none and trigger.to_state is not none
+             and trigger.from_state.state != 'unavailable'
+             and trigger.from_state.state != trigger.to_state.state
+             and 0 <= as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0) < 5 }}
+    then:
+      - variables:
+          cmd: "{{ trigger.to_state.attributes.get('event_type', '') }}"
+      - choose:
+          - conditions: "{{ cmd == 'assist' and is_state(satellite, 'idle') and (not mic or not is_state(mic, 'on')) }}"
+            sequence: !input start
+          - conditions: "{{ cmd == 'mute' and mic and has_value(mic) }}"
+            sequence:
+              - action: switch.toggle
+                target:
+                  entity_id: "{{ mic }}"
+              - delay:
+                  milliseconds: 400
+          - conditions: "{{ cmd in ['volume_up', 'volume_down'] }}"
+            sequence:
+              - action: "{{ 'media_player.' ~ cmd }}"
+                target:
+                  entity_id: !input speaker
+          - conditions: "{{ cmd in ['previous', 'next', 'play_pause', 'music_up', 'music_down'] }}"
+            sequence:
+              - action: >-
+                  {{ {'previous': 'media_player.media_previous_track',
+                      'next': 'media_player.media_next_track',
+                      'play_pause': 'media_player.media_play_pause',
+                      'music_up': 'media_player.volume_up',
+                      'music_down': 'media_player.volume_down'}[cmd] }}
+                target:
+                  entity_id: !input player
+  - condition: template
+    value_template: "{{ not is_state(panel, 'unavailable') and feedback.startswith('esphome.') and feedback.endswith('_sync') }}"
+  - action: "{{ feedback }}"
+    data:
+      satellite: "{{ states(satellite) }}"
+      playback: "{{ states(player) }}"
+      title: "{{ (state_attr(player, 'media_title') or '')[:96] }}"
+      artist: "{{ (state_attr(player, 'media_artist') or '')[:80] }}"
+      microphone: "{{ states(mic) if mic else 'unknown' }}"
+      room: "{{ room[:20] }}"
+      speaker_volume: "{{ (state_attr(speaker, 'volume_level') | float(-0.01) * 100) | round(0) | int }}"
+      music_volume: "{{ (state_attr(player, 'volume_level') | float(-0.01) * 100) | round(0) | int }}"
