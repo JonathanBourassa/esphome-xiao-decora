@@ -4,11 +4,32 @@
 #include "esphome/core/hal.h"
 #include <lvgl.h>
 #include "languages.h"
+#include <bootloader_random.h>
+#include <esp_random.h>
 #include <iterator>
 #include <string>
 
 namespace decora {
 using std::string;
+// Called before ESPHome starts the radio or initializes peripherals.
+// The factory binary contains no shared setup or update credential.
+inline string boot_password() {
+  static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  uint8_t bytes[24];
+  bootloader_random_enable();
+  esp_fill_random(bytes, sizeof(bytes));
+  bootloader_random_disable();
+  string value;
+  value.reserve(sizeof(bytes));
+  for (uint8_t b : bytes) value += alphabet[b & 63];
+  return value;
+}
+
+inline const string &setup_password() {
+  static const string password = boot_password();
+  return password;
+}
+
 class Panel {
   static constexpr unsigned NAVY = 0x071324, TILE = 0x142B43, SKY = 0x80FFFF;
   static constexpr unsigned WHITE = 0xFFFFFF, MINT = 0x70F5BE, AMBER = 0xFFBB73;
@@ -136,8 +157,8 @@ class Panel {
     lv_obj_set_style_border_color(qr_, lv_color_white(), 0);
     lv_obj_set_style_border_width(qr_, 12, 0);
     lv_obj_set_size(qr_, 148, 148);
-    constexpr char payload[] = "WIFI:T:WPA;S:Decora-Setup;P:" DECORA_AP_PASSWORD ";;";
-    lv_qrcode_update(qr_, payload, sizeof(payload) - 1);
+    const string payload = "WIFI:T:WPA;S:Decora-Setup;P:" + setup_password() + ";;";
+    lv_qrcode_update(qr_, payload.c_str(), payload.size());
     close_ = key(setup_, 10, 254, 152, 48, "", "close");
     lv_obj_add_event_cb(setup_, [](lv_event_t *) { instance_->toggle_setup(); },
                         LV_EVENT_GESTURE, nullptr);
@@ -181,7 +202,11 @@ class Panel {
     bool close = setup_open_ && now - opened_ > 90000;
     if (wifi_ == wifi && ap_ == ap && !expired && !close) return;
     if (expired) paired_ = music_mode_ = active_ = false;
-    if (close) setup_open_ = false;
+    if (ap && !ap_ && !wifi && !setup_open_) {
+      setup_open_ = true;
+      opened_ = now;
+    }
+    if (close || (wifi && !wifi_)) setup_open_ = false;
     wifi_ = wifi;
     ap_ = ap;
     if (home_) draw();
