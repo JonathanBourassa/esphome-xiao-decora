@@ -1,0 +1,6 @@
+# Compile-time only. The device never requests this file at runtime.
+# Label adapted from https://github.com/music-assistant/music-assistant.io/blob/main/public/favicon.svg
+# Home Assistant mark from https://github.com/home-assistant/assets/tree/master/logo
+substitutions:
+  decora_vinyl: !include vinyl.json
+  decora_ha: !include vinyl-ha.json
