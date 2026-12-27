@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.11.3"
+    version: "0.11.4"
   on_boot:
     priority: 350
     then:
@@ -100,7 +100,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/JonathanBourassa/esphome-xiao-decora.git
-      ref: af925555a413098104ca1dded7a8e95342bfaac2
+      ref: 2e52f98848f0a7de69e8d83acba0147693862d7e
     refresh: never
     components: [decora_visuals]
 sendspin:
@@ -346,6 +346,9 @@ globals:
     type: bool
     initial_value: "false"
   - id: playback_active
+    type: bool
+    initial_value: "false"
+  - id: player_buffering
     type: bool
     initial_value: "false"
   - id: record_playing
@@ -1262,7 +1265,7 @@ script:
                 lv_obj_set_hidden(id(spin_cover), !spin_artwork);
                 if (spin_artwork) lv_obj_move_foreground(id(spin_cover));
               }
-              const bool showing = !visuals.page && !spin_artwork &&
+              const bool showing = visuals.showing_cover() && !spin_artwork &&
                                    (spin_track || lv_obj_is_hidden(id(cover_image))) && lv_obj_is_hidden(wifi) &&
                                    !lv_obj_is_hidden(music);
               const bool direct = id(direct_playback);
@@ -1467,7 +1470,7 @@ script:
                 const int selected=source=="MilkDrop" ? 1 : (source=="Sendspin" ? 2 : 0);
                 visuals.update(*id(visual_feed), selected,
                   !lv_obj_is_hidden(music) && lv_obj_is_hidden(wifi) && !id(link_open) && id(talk_phase).empty(),
-                  id(record_playing), id(ui_language).current_option()=="English",
+                  id(record_playing), id(player_buffering), id(ui_language).current_option()=="English",
                   id(milkdrop_player).state.empty() ? id(speaker_target).state : id(milkdrop_player).state, now);
                 update_record();
               }
@@ -2282,6 +2285,7 @@ script:
               const auto &state = direct ? audio : music;
               const bool linked_players = online && !changed();
               id(record_playing) = linked_players && state == "playing";
+              id(player_buffering) = linked_players && state == "buffering";
               // The output speaker can still be playing while MA buffers.
               id(playback_active) = linked_players && (audio == "playing" || music == "playing");
               const bool spin = id(visual_source).current_option()=="Sendspin" &&
