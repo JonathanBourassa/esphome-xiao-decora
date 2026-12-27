@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.11.4"
+    version: "0.11.5"
   on_boot:
     priority: 350
     then:
@@ -516,14 +516,16 @@ touchscreen:
   - platform: axs5106l
     id: touch
     display: lcd
-    # Sample quick flicks at the LVGL input cadence.
-    update_interval: 16ms
+    # Sample fast flicks independently of the LVGL display refresh.
+    update_interval: 12ms
     # USB at the top: the AXS5106L reports X from right to left.
     transform:
       mirror_x: true
 lvgl:
   displays: [lcd]
-  touchscreens: [touch]
+  touchscreens:
+    - touchscreen_id: touch
+      id: panel_pointer
   buffer_size: 25%
   bg_color: 0x071324
   widgets:
@@ -832,6 +834,27 @@ script:
             lv_point_t origin{};
             bool moved{};
             esphome::decora_visuals::MusicViews visuals;
+            // ESPHome's LVGL listener stores only the latest point. Consume
+            // each Music movement on the same loop before release can replace
+            // it, even when a frame takes longer than the input timer period.
+            struct MusicInput : public esphome::touchscreen::TouchListener {
+              lv_obj_t *music{};
+              lv_indev_t *pointer{};
+              bool tracking{};
+              void update(const esphome::touchscreen::TouchPoints_t &points) override {
+                if (points.empty()) return;
+                const auto state = points.front().state;
+                if (state == esphome::touchscreen::STATE_PRESSED)
+                  tracking = music && !lv_obj_is_hidden(music);
+                if (tracking && !(state & esphome::touchscreen::STATE_RELEASING))
+                  lv_indev_read(pointer);
+              }
+              void release() override {
+                if (!tracking) return;
+                tracking = false;
+                lv_indev_read(pointer);
+              }
+            } music_input;
             void watch_swipe(lv_obj_t *obj, bool check_release = false) {
               // Keep the starting button until release, even if the finger crosses a neighbour.
               lv_obj_set_press_lock(obj, true);
@@ -850,7 +873,7 @@ script:
                 // Keep a little finger jitter, but never turn an aborted drag into speech.
                 // Latch the cancellation even if the finger returns to the start.
                 if (dx * dx + dy * dy >= 10 * 10) self->moved = true;
-                if (std::abs(dy)>=26 && std::abs(dy)>std::abs(dx) &&
+                if (std::abs(dy)>=18 && std::abs(dy)>std::abs(dx) &&
                     !lv_obj_is_hidden(self->music) && lv_obj_is_hidden(self->wifi) &&
                     id(talk_phase).empty() && !id(link_open)) {
                   if (lv_event_get_code(e)!=LV_EVENT_RELEASED) lv_indev_wait_release(in);
@@ -1449,6 +1472,10 @@ script:
                 }
               }
               arrange_music();
+              // Register after the LVGL listener so its pointer state is current.
+              music_input.music = music;
+              music_input.pointer = id(panel_pointer).get_drv();
+              id(touch).register_listener(&music_input);
               ap_note = lv_label_create(wifi);
               lv_obj_set_style_text_font(ap_note, &lv_font_unscii_8, 0);
               lv_obj_set_style_text_color(ap_note, lv_color_hex(0x80ffff), 0);
