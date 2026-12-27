@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.11.1"
+    version: "0.11.2"
   on_boot:
     priority: 350
     then:
@@ -100,7 +100,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/JonathanBourassa/esphome-xiao-decora.git
-      ref: 6f18e78450fe32505972875673a5386a95c17557
+      ref: c33e9823e32581cb71e0796778973e66b661bf7a
     refresh: never
     components: [decora_visuals]
 sendspin:
