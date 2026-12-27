@@ -38,7 +38,8 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
 
   // Keep the display in its Sendspin group across page changes. MilkDrop
   // is an on-demand viewer, without any playback or grouping commands.
-  void select(Source source, bool watching, const std::string &player) {
+  void select(Source source, bool watching, const std::string &player, bool on_cover) {
+    cover_.store(on_cover, std::memory_order_relaxed);
     if (source!=source_) {
       source_=source;
       hub_->set_enabled(source==SPIN);
@@ -60,33 +61,32 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
       state_=CONFIG;
       return;
     }
-    if (!milk_) {
-      void *p=heap_caps_malloc(sizeof(Milk),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-      if (!p) {state_=MEMORY;return;}
-      milk_=new(p) Milk();
-    }
     player_=player;
     cancel_=false;
     running_=true;
     state_=WAITING;
-    reset_milk(true);
-    if (xTaskCreate([](void *arg){
+    // select() runs on the LVGL/ESPHome loop. Keep both MilkDrop tasks
+    // on the opposite core, including TLS, the receive callback and FFT.
+    const BaseType_t worker_core = configNUMBER_OF_CORES > 1 ? 1 - xPortGetCoreID() : 0;
+    if (xTaskCreatePinnedToCore([](void *arg){
           auto *v=static_cast<Visuals *>(arg);
           v->viewer();
           v->retry_=millis()+(v->cancel_ ? 0 : (v->state_==AUTH ? 60000 : 5000));
           v->running_=false;
           vTaskDelete(nullptr);
-        },"decora_viz",6144,this,1,nullptr)!=pdPASS) {
+        },"decora_viz",6144,this,1,nullptr,worker_core)!=pdPASS) {
       running_=false;
       retry_=millis()+5000;
       state_=MEMORY;
     }
   }
 
-  Snapshot read() {
+  // A busy producer must never delay LVGL touch processing.
+  bool try_read(Snapshot &out) {
+    std::unique_lock<std::mutex> lock(lock_,std::try_to_lock);
+    if (!lock) return false;
     const int64_t now=esp_timer_get_time();
-    std::lock_guard<std::mutex> lock(lock_);
-    Snapshot out;
+    out={};
     if (source_==SPIN) {
       if (spin_at_ && now-spin_at_<500000) {
         out.bands=spin_;
@@ -98,16 +98,15 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
       out.state=state_;
       if (milk_ && running_ && !cancel_ && milk_->synced) {
         auto &m=*milk_;
-        const auto clock=now+m.offset;
-        if (m.audio.take(clock,m.current)) m.last=now;
+        m.advance(now);
         if (m.last && now-m.last<500000) {
           out.state=LIVE;
           out.bands=m.current;
-          m.beats.take(clock,out.beat);
+          m.beats.take(now+m.offset,out.beat);
         }
       }
     }
-    return out;
+    return true;
   }
 
   void on_spectrum_bins(int64_t, std::span<const uint16_t> values,
@@ -138,13 +137,18 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     spin_beat_=false;
   }
 
+  std::atomic<bool> cover_{false};
   struct Milk {
     Analyzer fft;
     Timeline<Bands,1024> audio;
     Timeline<bool,256> beats;
-    int64_t previous{}, offset{}, last{}, probe{};
+    int64_t previous{}, analyzed{}, offset{}, last{}, probe{};
     Bands current{};
     bool synced{};
+
+    void advance(int64_t now) {
+      if (audio.take(now+offset,current)) last=now;
+    }
 
     // A startup reply may be delayed behind the relay's initial waveform burst.
     // Retry promptly until synchronized, then resume the normal 15 s cadence.
@@ -176,7 +180,7 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     std::lock_guard<std::mutex> lock(lock_);
     milk_->audio.clear();
     milk_->beats.clear();
-    milk_->previous=milk_->last=0;
+    milk_->previous=milk_->analyzed=milk_->last=0;
     if (full) {
       milk_->synced=false;
       milk_->probe=0;
@@ -223,7 +227,11 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
       }
       const auto gap=at-m.previous;
       m.previous=at;
-      if (gap<2500 || gap>130000) return;
+      if (gap<2500 || gap>130000) { m.analyzed=0; return; }
+      // Keep measuring every packet interval for the sample rate. The hidden
+      // preview only needs a fresh spectrum every ~80 ms, even during replay.
+      if (cover_.load(std::memory_order_relaxed) && m.analyzed && at-m.analyzed<80000) return;
+      m.analyzed=at;
       const auto bands=m.fft.analyze(p+9,1024000000.f/gap);
       std::lock_guard<std::mutex> lock(lock_);
       m.audio.push(at,bands);
@@ -236,7 +244,28 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     else if (type==WEBSOCKET_EVENT_DISCONNECTED || type==WEBSOCKET_EVENT_FINISH) v.ended_=true;
   }
 
+  bool poll_milk() {
+    std::lock_guard<std::mutex> lock(lock_);
+    const auto now=esp_timer_get_time();
+    if (milk_->synced && cover_.load(std::memory_order_relaxed)) {
+      milk_->advance(now);
+      bool discarded=false;
+      milk_->beats.take(now+milk_->offset,discarded);
+    }
+    return milk_->probe_due(now);
+  }
+
   void viewer() {
+    // Build the FFT tables outside the UI lock, then publish once.
+    if (!milk_) {
+      void *p=heap_caps_malloc(sizeof(Milk),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+      if (!p) {state_=MEMORY;return;}
+      auto *ready=new(p) Milk();
+      std::lock_guard<std::mutex> lock(lock_);
+      milk_=ready;
+    }
+    reset_milk(true);
+    if (cancel_) return;
     std::string url=std::string(server_)+"/milkdrop_visualizer?player=";
     constexpr char hex[]="0123456789ABCDEF";
     for (unsigned char c : player_) {
@@ -250,7 +279,9 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     cfg.buffer_size=2048;
     cfg.disable_auto_reconnect=true;
     cfg.network_timeout_ms=5000;
-    cfg.task_prio=2;
+    cfg.task_core_id_set=true;
+    cfg.task_core_id=xPortGetCoreID();
+    cfg.task_prio=1;
     ended_=false;
     authenticated_=false;
     auto ws=esp_websocket_client_init(&cfg);
@@ -272,12 +303,7 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
           if (esp_websocket_client_send_text(ws,msg.data(),msg.size(),pdMS_TO_TICKS(500))!=int(msg.size())) break;
           sent=true;
         }
-        bool probe=false;
-        if (authenticated_) {
-          std::lock_guard<std::mutex> lock(lock_);
-          probe=milk_->probe_due(esp_timer_get_time());
-        }
-        if (probe) {
+        if (authenticated_ && poll_milk()) {
           const std::string sync="{\"type\":\"client/time\",\"payload\":{\"client_transmitted\":"+
                                  std::to_string(esp_timer_get_time())+"}}";
           if (esp_websocket_client_send_text(ws,sync.data(),sync.size(),pdMS_TO_TICKS(500))!=int(sync.size())) break;

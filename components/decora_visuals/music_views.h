@@ -127,10 +127,13 @@ struct MusicViews {
       live=false;
     }
     // Start MilkDrop behind the cover so swiping never restarts the WebSocket.
-    const bool warm = visible && playing && source==Visuals::MILK;
-    feed.select(Visuals::Source(source),warm || (visible && page && playing),player);
+    feed.select(Visuals::Source(source),visible && playing && (page || source==Visuals::MILK),
+                player,page==0);
     if (!panel) return;
     const bool changed=last_page!=page;
+    // The worker keeps the preview current. The cover never polls its lock.
+    Visuals::Snapshot data{};
+    if (page && ((!changed && now-drawn<46) || !feed.try_read(data))) return;
     if (changed) {
       last_page=page;
       lv_obj_set_hidden(panel,!page);
@@ -140,11 +143,8 @@ struct MusicViews {
       }
       if (!page) live=false;
     }
-    // Drain the timeline on the cover too, without allocating or drawing a canvas.
-    if ((!page && !warm) || (!changed && now-drawn<46)) return;
-    drawn=now;
-    auto data=feed.read();
     if (!page) return;
+    drawn=now;
     std::string msg;
     if (source==Visuals::SPIN && !feed.code.empty()) msg="SENDSPIN\n"+feed.code;
     else if (!playing) {
