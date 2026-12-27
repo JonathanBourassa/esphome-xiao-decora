@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.10.1"
+    version: "0.10.2"
   on_boot:
     priority: 350
     then:
@@ -453,6 +453,8 @@ touchscreen:
   - platform: axs5106l
     id: touch
     display: lcd
+    # Sample quick flicks at the LVGL input cadence.
+    update_interval: 16ms
     # USB at the top: the AXS5106L reports X from right to left.
     transform:
       mirror_x: true
@@ -761,7 +763,7 @@ script:
             lv_obj_t *home{}, *back{};
             lv_point_t origin{};
             bool moved{};
-            void watch_swipe(lv_obj_t *obj) {
+            void watch_swipe(lv_obj_t *obj, bool check_release = false) {
               // Keep the starting button until release, even if the finger crosses a neighbour.
               lv_obj_set_press_lock(obj, true);
               auto move = [](lv_event_t *e) {
@@ -776,9 +778,11 @@ script:
                   return;
                 }
                 const int dx = p.x - self->origin.x, dy = p.y - self->origin.y;
-                if (std::abs(dx) >= 32 || std::abs(dy) >= 32) self->moved = true;
-                if (std::abs(dx) < 40 || std::abs(dx) <= std::abs(dy)) return;
-                lv_indev_wait_release(in);
+                // Keep a little finger jitter, but never turn an aborted drag into speech.
+                // Latch the cancellation even if the finger returns to the start.
+                if (dx * dx + dy * dy >= 10 * 10) self->moved = true;
+                if (std::abs(dx) < 24 || std::abs(dx) <= std::abs(dy)) return;
+                if (lv_event_get_code(e) != LV_EVENT_RELEASED) lv_indev_wait_release(in);
                 if (!lv_obj_is_hidden(self->wifi) || !id(talk_phase).empty()) return;
                 if (self->journal.visible()) {
                   if (dx < 0) self->journal.close();
@@ -790,6 +794,8 @@ script:
               };
               lv_obj_add_event_cb(obj, move, LV_EVENT_PRESSED, this);
               lv_obj_add_event_cb(obj, move, LV_EVENT_PRESSING, this);
+              // A fast flick can have its last position reported only on release.
+              if (check_release) lv_obj_add_event_cb(obj, move, LV_EVENT_RELEASED, this);
             }
             static lv_obj_t *shape(lv_obj_t *parent, int size, int radius, unsigned color) {
               auto *obj = lv_obj_create(parent);
@@ -1194,7 +1200,7 @@ script:
               watch_swipe(journal.view);
               watch_swipe(journal.body);
               for (auto *view : {home, music}) {
-                watch_swipe(view);
+                watch_swipe(view, view == home);
                 for (uint32_t i = 0; i < lv_obj_get_child_count(view); ++i) {
                   auto *obj = lv_obj_get_child(view, i);
                   if (!lv_obj_check_type(obj, &lv_label_class)) {
@@ -1232,20 +1238,34 @@ script:
                 }
                 ++page;
               }
-              // The original target ends above the prompt and gates taps on the remote mic.
-              // Own the whole pulse/status area. The listening overlay above it handles cancel.
-              auto *talk = shape(home, 172, 0, 0x306080);
-              lv_obj_set_height(talk, 169);
-              lv_obj_align(talk, LV_ALIGN_TOP_MID, 0, 36);
-              lv_obj_set_style_bg_opa(talk, LV_OPA_TRANSP, 0);
-              lv_obj_set_style_bg_opa(talk, LV_OPA_30, LV_STATE_PRESSED);
-              lv_obj_set_clickable(talk, true);
-              watch_swipe(talk);
-              lv_obj_add_event_cb(talk, [](lv_event_t *e) {
-                auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
-                // A stationary release always starts the XIAO mic. Swipes only navigate.
-                if (!self->moved) id(command).trigger("assist");
-              }, LV_EVENT_CLICKED, this);
+              // Keep the side margins and status line free for navigation.
+              auto talk_target = [&](int width, int height, int top, int radius) {
+                auto *talk = shape(home, width, radius, 0x306080);
+                lv_obj_set_height(talk, height);
+                lv_obj_align(talk, LV_ALIGN_TOP_MID, 0, top);
+                lv_obj_set_style_bg_opa(talk, LV_OPA_TRANSP, 0);
+                lv_obj_set_style_bg_opa(talk, LV_OPA_30, LV_STATE_PRESSED);
+                lv_obj_set_clickable(talk, true);
+                watch_swipe(talk, true);
+                if (radius == LV_RADIUS_CIRCLE) {
+                  // LVGL's button bounds are rectangular. Corners can still start swipes.
+                  lv_obj_add_event_cb(talk, [](lv_event_t *e) {
+                    auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                    lv_area_t bounds;
+                    lv_obj_get_coords(lv_event_get_target_obj(e), &bounds);
+                    const int r = (bounds.x2 - bounds.x1 + 1) / 2;
+                    const int dx = self->origin.x - (bounds.x1 + r);
+                    const int dy = self->origin.y - (bounds.y1 + r);
+                    if (dx * dx + dy * dy > r * r) self->moved = true;
+                  }, LV_EVENT_PRESSED, this);
+                }
+                lv_obj_add_event_cb(talk, [](lv_event_t *e) {
+                  auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                  if (!self->moved) id(command).trigger("assist");
+                }, LV_EVENT_CLICKED, this);
+              };
+              talk_target(88, 88, 52, LV_RADIUS_CIRCLE);  // Pulse centred at (86, 96)
+              talk_target(104, 24, 178, 6);              // TAP HERE / TOUCHEZ ICI
               listening.begin(home);
               auto *sleeve = shape(music, 140, 9, 0x10263D);
               lv_obj_align(sleeve, LV_ALIGN_TOP_MID, 0, 30);

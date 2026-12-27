@@ -30,7 +30,9 @@ On the XIAO device page in Home Assistant, set **Configuration → Screen timeou
 
 ## Tap to talk
 
-Tap the blue pulse, the status text or **TAP HERE** once to start the XIAO microphone. When it turns green and shows **Listening**, speak toward the XIAO. The ring and bars respond to the sound it picks up. A steady small green circle means the mic is listening in a quiet room. Tap the circle again during startup or listening to cancel.
+Swipe left from Assist for Music or right for History. Start along either edge or on the status text for extra room. A swipe across the pulse also works. Dragging away from a tap cancels the microphone request.
+
+Tap the blue pulse or **TAP HERE** to start the XIAO microphone. When it turns green and shows **Listening**, speak toward the XIAO. The ring and bars respond to the sound it picks up. A steady small green circle means the mic is listening in a quiet room. Tap the circle again during startup or listening to cancel.
 
 The ring turns amber during **Processing**. **Reply sent** means the panel requested an announcement on **Satellite speaker**. If you hear nothing, check that the XIAO’s Home Assistant voice pipeline has speech-to-text and text-to-speech configured, that the panel can perform Home Assistant actions, and that the linked speaker can reach the HA audio URL. The panel has no local speaker.
 
@@ -149,7 +151,7 @@ Download [update.html](update.html) and open it locally. Enter the existing devi
 
 ## Link devices
 
-**0.10.1** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
+**0.10.2** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
 
 1. In Home Assistant, assign the XIAO to the same **Area** as your voice satellite. If you used the old Decora blueprint, disable its automation.
 2. Under **Settings → Devices & services → ESPHome**, select the gear beside the XIAO entry. Enable **Allow the device to perform Home Assistant actions** and submit. Only grant this access to a panel you trust. [About this permission](https://www.home-assistant.io/integrations/esphome/#options)
@@ -166,7 +168,7 @@ Tap the gear at the top of the touchscreen to return to setup. Changing the sate
 
 On the Home Assistant device page, **Configuration → Language** switches between French and English. **Diagnostic → Device links** shows the connection status. For manual setup, enter entity IDs under **Configuration** and press **Apply device links**. Commands pause while edits are pending.
 
-The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.10.1 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
+The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.10.2 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
 
 [Decora files (MIT)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Firmware source and licenses (includes GPLv3 ESPHome runtime)](xiao-decora-0.2.0-source.zip)
 
