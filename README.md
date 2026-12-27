@@ -120,7 +120,7 @@ decora_visuals:
   token: !secret decora_ma_token
 ```
 
-4. Install wirelessly, then select **MilkDrop**. For the native Home Assistant output, leave **MilkDrop player ID** empty to use the linked satellite speaker entity ID. For other outputs enter the exact player ID from Music Assistant. While music plays, the panel connects as soon as Music opens and keeps receiving waveform data on the album cover. This uses extra network traffic on the cover so you can switch views without reconnecting. Pausing, stopping, leaving Music or choosing **Disabled** closes the connection. The panel computes the bands in RAM. Timing depends on the position reported by the player.
+4. Install wirelessly, then select **MilkDrop**. For the native Home Assistant output, leave **MilkDrop player ID** empty to use the linked satellite speaker entity ID. For other outputs enter the exact player ID from Music Assistant. While music plays, the panel connects as soon as Music opens and keeps receiving waveform data on the album cover. This uses extra network traffic on the cover so you can switch views without reconnecting. Pausing, stopping, leaving Music or choosing **Disabled** closes the connection. The XIAO runs the MilkDrop connection and frequency analysis on the other CPU core. It samples fewer waveforms while the cover is visible and resumes full analysis on the rings or spectrum. Timing depends on the position reported by the player.
 
 If the first view takes a while, check **ESPHome Builder → Logs** for `decora.visuals`. Each time is measured from the start of that connection attempt. Compare the connection, authentication, first waveform and clock synchronization times. A waveform can arrive before the clock is ready. The panel waits for both so it can match the animation to playback.
 
@@ -185,7 +185,7 @@ Download [update.html](update.html) and open it locally. Enter the existing devi
 
 ## Link devices
 
-**0.11.2** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
+**0.11.3** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
 
 1. In Home Assistant, assign the XIAO to the same **Area** as your voice satellite. If you used the old Decora blueprint, disable its automation.
 2. Under **Settings → Devices & services → ESPHome**, select the gear beside the XIAO entry. Enable **Allow the device to perform Home Assistant actions** and submit. Only grant this access to a panel you trust. [About this permission](https://www.home-assistant.io/integrations/esphome/#options)
@@ -202,7 +202,7 @@ Tap the gear in the top-right corner to return to setup. On Music, you can swipe
 
 On the Home Assistant device page, **Configuration → Language** switches between French and English. **Diagnostic → Device links** shows the connection status. For manual setup, enter entity IDs under **Configuration** and press **Apply device links**. Commands pause while edits are pending.
 
-The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.11.2 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
+The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.11.3 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
 
 [Decora files (MIT)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Firmware source and licenses (includes GPLv3 ESPHome runtime)](xiao-decora-0.2.0-source.zip)
 
