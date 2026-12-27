@@ -1,0 +1,255 @@
+#pragma once
+#include "esphome/components/sendspin/sendspin_hub.h"
+#include "esphome/components/json/json_util.h"
+#include "esp_websocket_client.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "bands.h"
+#include <atomic>
+#include <mutex>
+#include <new>
+#include <string>
+
+namespace esphome::decora_visuals {
+
+// All callbacks publish data only. LVGL runs exclusively on the ESPHome loop.
+class Visuals : public ::sendspin::VisualizerRoleListener {
+ public:
+  enum Source { DISABLED, MILK, SPIN };
+  enum State { WAITING, LIVE, CONFIG, AUTH, PLAYER, NETWORK, MEMORY };
+  struct Snapshot { Bands bands{}; bool beat{}; State state{WAITING}; };
+  std::string code;
+  void pairing(const std::string &pin) { code=pin; }
+
+  void configure(sendspin_::SendspinHub *hub,const char *server,const char *token) {
+    hub_=hub;
+    server_=server;
+    token_=token;
+    using namespace ::sendspin;
+    config_.support.buffer_capacity=65536;
+    config_.stream.types={VisualizerDataType::SPECTRUM,VisualizerDataType::BEAT};
+    config_.stream.rate_max=24;
+    config_.stream.spectrum=VisualizerSpectrumConfig{12,VisualizerSpectrumScale::LOG,LOW,HIGH};
+    hub_->set_visualizer(this,&config_);
+    hub_->set_enabled(false);
+  }
+
+  // Keep the display in its Sendspin group across page changes. MilkDrop
+  // is an on-demand viewer, without any playback or grouping commands.
+  void select(Source source, bool watching, const std::string &player) {
+    if (source!=source_) {
+      source_=source;
+      hub_->set_enabled(source==SPIN);
+      code.clear();
+      clear_spin();
+    }
+    if (source!=MILK || !watching || player.empty()) {
+      cancel_=true;
+      retry_=0;
+      return;
+    }
+    if (running_) {
+      if (player!=player_) cancel_=true;
+      return;
+    }
+    if (retry_ && int32_t(millis()-retry_)<0 && player==player_) return;
+    if (!server_ || strncmp(server_,"wss://",6)!=0 || !server_[6] ||
+        strpbrk(server_+6,"/?#@ \r\n") || !token_ || !*token_) {
+      state_=CONFIG;
+      return;
+    }
+    if (!milk_) {
+      void *p=heap_caps_malloc(sizeof(Milk),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+      if (!p) {state_=MEMORY;return;}
+      milk_=new(p) Milk();
+    }
+    player_=player;
+    cancel_=false;
+    running_=true;
+    state_=WAITING;
+    reset_milk(true);
+    if (xTaskCreate([](void *arg){
+          auto *v=static_cast<Visuals *>(arg);
+          v->viewer();
+          v->retry_=millis()+(v->cancel_ ? 0 : (v->state_==AUTH ? 60000 : 5000));
+          v->running_=false;
+          vTaskDelete(nullptr);
+        },"decora_viz",6144,this,1,nullptr)!=pdPASS) {
+      running_=false;
+      retry_=millis()+5000;
+      state_=MEMORY;
+    }
+  }
+
+  Snapshot read() {
+    const int64_t now=esp_timer_get_time();
+    std::lock_guard<std::mutex> lock(lock_);
+    Snapshot out;
+    if (source_==SPIN) {
+      if (spin_at_ && now-spin_at_<500000) {
+        out.bands=spin_;
+        out.state=LIVE;
+        out.beat=spin_beat_;
+      }
+      spin_beat_=false;
+    } else if (source_==MILK) {
+      out.state=state_;
+      if (milk_ && running_ && !cancel_ && milk_->synced) {
+        auto &m=*milk_;
+        const auto clock=now+m.offset;
+        if (m.audio.take(clock,m.current)) m.last=now;
+        if (m.last && now-m.last<500000) {
+          out.state=LIVE;
+          out.bands=m.current;
+          m.beats.take(clock,out.beat);
+        }
+      }
+    }
+    return out;
+  }
+
+  void on_spectrum_bins(int64_t, std::span<const uint16_t> values,
+                        const ::sendspin::VisualizerSpectrumConfig &) override {
+    if (values.empty()) return;
+    std::lock_guard<std::mutex> lock(lock_);
+    for (unsigned i=0;i<spin_.size();i++) spin_[i]=values[i*values.size()/spin_.size()]>>8;
+    spin_at_=esp_timer_get_time();
+  }
+  void on_beat(int64_t,bool) override {
+    std::lock_guard<std::mutex> lock(lock_);
+    spin_beat_=true;
+  }
+  void on_visualizer_stream_clear() override { clear_spin(); }
+  void on_visualizer_stream_end() override { clear_spin(); }
+
+ private:
+  sendspin_::SendspinHub *hub_{};
+  ::sendspin::VisualizerRoleConfig config_{};
+  Source source_{DISABLED};
+  std::mutex lock_;
+  Bands spin_{};
+  int64_t spin_at_{};
+  bool spin_beat_{};
+  void clear_spin() {
+    std::lock_guard<std::mutex> lock(lock_);
+    spin_at_=0;
+    spin_beat_=false;
+  }
+
+  struct Milk {
+    Analyzer fft;
+    Timeline<Bands,1024> audio;
+    Timeline<bool,256> beats;
+    int64_t previous{}, offset{}, last{};
+    Bands current{};
+    bool synced{};
+  };
+  Milk *milk_{};
+  const char *server_{}, *token_{};
+  std::string player_;
+  uint32_t retry_{};
+  std::atomic<bool> running_{false}, cancel_{false}, ended_{false}, authenticated_{false};
+  std::atomic<State> state_{WAITING};
+  void reset_milk(bool full) {
+    std::lock_guard<std::mutex> lock(lock_);
+    milk_->audio.clear();
+    milk_->beats.clear();
+    milk_->previous=milk_->last=0;
+    if (full) milk_->synced=false;
+  }
+  void receive(const esp_websocket_event_data_t &event) {
+    if (event.payload_offset || event.data_len!=event.payload_len || !event.data_ptr) return;
+    const auto *p=reinterpret_cast<const uint8_t *>(event.data_ptr);
+    if (event.op_code==1) {
+      JsonDocument doc;
+      if (deserializeJson(doc,p,event.data_len)) return;
+      const char *type=doc["type"] | "";
+      if (!strcmp(type,"auth_ok")) authenticated_=true;
+      else if (!strcmp(type,"error")) {state_=authenticated_ ? PLAYER : AUTH; ended_=true;}
+      else if (!strcmp(type,"stream/clear") || !strcmp(type,"stream/end")) reset_milk(false);
+      else if (!strcmp(type,"server/time")) {
+        auto v=doc["payload"].as<JsonObjectConst>();
+        int64_t a=v["client_transmitted"] | int64_t(0), b=v["server_received"] | int64_t(0);
+        int64_t c=v["server_transmitted"] | int64_t(0), d=esp_timer_get_time();
+        if (a<=0 || a>d || d-a>1000000 || b<=0 || c<b || c>INT64_MAX/4) return;
+        std::lock_guard<std::mutex> lock(lock_);
+        milk_->offset=((b-a)+(c-d))/2;
+        milk_->synced=true;
+      }
+      return;
+    }
+    if (!authenticated_ || event.op_code!=2 || event.data_len<9) return;
+    auto &m=*milk_;
+    const int64_t at=timestamp(p+1);
+    if (at<=0) return;
+    if (*p==17 && event.data_len==10) {
+      std::lock_guard<std::mutex> lock(lock_);
+      m.beats.push(at,true);
+    } else if (*p==22 && event.data_len==1033) {
+      const auto gap=at-m.previous;
+      m.previous=at;
+      if (gap<2500 || gap>130000) return;
+      const auto bands=m.fft.analyze(p+9,1024000000.f/gap);
+      std::lock_guard<std::mutex> lock(lock_);
+      m.audio.push(at,bands);
+    }
+  }
+  static void event(void *ctx,esp_event_base_t,int32_t type,void *data) {
+    auto &v=*static_cast<Visuals *>(ctx);
+    if (type==WEBSOCKET_EVENT_DATA && !v.cancel_)
+      v.receive(*static_cast<esp_websocket_event_data_t *>(data));
+    else if (type==WEBSOCKET_EVENT_DISCONNECTED || type==WEBSOCKET_EVENT_FINISH) v.ended_=true;
+  }
+
+  void viewer() {
+    std::string url=std::string(server_)+"/milkdrop_visualizer?player=";
+    constexpr char hex[]="0123456789ABCDEF";
+    for (unsigned char c : player_) {
+      if (isalnum(c) || c=='_' || c=='.' || c=='-') url+=c;
+      else {url+='%';url+=hex[c>>4];url+=hex[c&15];}
+    }
+    esp_websocket_client_config_t cfg{};
+    cfg.uri=url.c_str();
+    cfg.crt_bundle_attach=esp_crt_bundle_attach;
+    cfg.task_stack=8192;
+    cfg.buffer_size=2048;
+    cfg.disable_auto_reconnect=true;
+    cfg.network_timeout_ms=5000;
+    cfg.task_prio=2;
+    ended_=false;
+    authenticated_=false;
+    auto ws=esp_websocket_client_init(&cfg);
+    if (!ws) {state_=MEMORY; return;}
+    esp_websocket_register_events(ws,WEBSOCKET_EVENT_ANY,event,this);
+    bool sent=false;
+    uint32_t began=millis(), ping=0;
+    if (esp_websocket_client_start(ws)==ESP_OK) {
+      while (!cancel_ && !ended_) {
+        if (!authenticated_ && millis()-began>11000) break;
+        if (!sent && esp_websocket_client_is_connected(ws)) {
+          JsonDocument auth;
+          auth["type"]="auth";
+          auth["token"]=token_;
+          std::string msg;
+          serializeJson(auth,msg);
+          if (esp_websocket_client_send_text(ws,msg.data(),msg.size(),pdMS_TO_TICKS(500))!=int(msg.size())) break;
+          sent=true;
+        }
+        if (authenticated_ && (!ping || millis()-ping>15000)) {
+          const std::string sync="{\"type\":\"client/time\",\"payload\":{\"client_transmitted\":"+
+                                 std::to_string(esp_timer_get_time())+"}}";
+          if (esp_websocket_client_send_text(ws,sync.data(),sync.size(),pdMS_TO_TICKS(500))!=int(sync.size())) break;
+          ping=millis();
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
+      }
+    }
+    esp_websocket_client_destroy(ws);
+    reset_milk(true);
+    if (state_==WAITING && !cancel_) state_=sent && !authenticated_ ? AUTH : NETWORK;
+  }
+};
+}  // namespace esphome::decora_visuals
+
+#include "music_views.h"
