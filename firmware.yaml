@@ -1,0 +1,22 @@
+# Public build. Load this package from the Builder or factory configuration.
+packages:
+  vinyl: !include vinyl.yaml
+  decora_core: !include decora-core.yaml
+
+esphome:
+  # Native LVGL Lottie for Assist and Music. No private component required.
+  build_flags:
+    - -DLV_USE_FLOAT=1
+    - -DLV_USE_MATRIX=1
+    - -DLV_USE_VECTOR_GRAPHIC=1
+    - -DLV_USE_LOTTIE=1
+    - -DLV_USE_THORVG=1
+    - -DLV_USE_THORVG_INTERNAL=1
+    - -DLV_DRAW_SW_SUPPORT_ARGB8888_PREMULTIPLIED=1
+
+external_components:
+  - source: github://JonathanBourassa/esphome-xiao-decora@7fa89734825ceb368c2a10203b10b979fb11da71
+    components: [axs5106l, decora_ui]
+decora_ui:
+  radio_id: radio
+  manage_ota: true

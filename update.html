@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Decora · Paired panel setup</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10181e;color:#edf7fa;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100% - 32px,620px);margin:6vh auto}
+header,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{color:#67e8dd;font-size:14px;letter-spacing:.12em;font-weight:700}
+header span{margin-left:auto;font:14px monospace;letter-spacing:0}
+h1{font-size:clamp(26px,6vw,34px);letter-spacing:-.035em;margin:24px 0 6px}
+p{margin:0 0 18px;color:#b5cad2}
+section{border:1px solid #324651;background:#19262e;border-radius:16px;padding:clamp(15px,4vw,26px)}
+label{display:block;font-weight:600;font-size:14px}
+input,select,textarea{display:block;width:100%;background:#10181e;border:1px solid #48606c;color:inherit;border-radius:7px;font:16px/1.4 system-ui;padding:10px;margin:5px 0 16px}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid #67e8dd}
+code,textarea{font:14px/1.5 monospace;overflow-wrap:anywhere;color:#8aebdf}
+code{display:block;margin:5px 0}
+textarea{resize:vertical;white-space:pre;min-height:230px}
+small{color:#b5cad2;display:block}
+summary{cursor:pointer;padding:14px 0}
+button{border:0;border-radius:8px;padding:12px 18px;background:#67e8dd;color:#062b2a;font:inherit;font-weight:700;cursor:pointer}
+button+button{background:#30444f;color:white}
+button:disabled{opacity:.45;cursor:default}
+#status{font-size:14px;margin:14px 0 0;color:#ffda95}
+aside{margin:18px 3px;color:#b5cad2;font-size:14px}
+</style>
+<main>
+<header><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="1" width="20" height="30" rx="6"/><circle cx="16" cy="13" r="5"/><path d="M10 24h4m4 0h4"/></svg>XIAO DECORA <span>Package setup · v0.10.1</span></header>
+<h1>Connect a paired panel to updates</h1>
+<p>One-time setup for a stock Decora. Save a backup first. To preserve custom settings, keep your current header and use update.txt instead.</p>
+<section>
+<label>Existing device name
+<input id="node" placeholder="xiao-decora" autocomplete="off" spellcheck="false"></label>
+<label>Friendly name
+<input id="friendly" placeholder="XIAO Decora" autocomplete="off"></label>
+<label>Wi-Fi source
+<select id="wifi"><option value="builder">Builder secrets · wifi_ssid and wifi_password</option><option value="panel">Saved on panel · captive portal</option></select></label>
+<b>Existing API secret</b>
+<code id="reference">Enter the device name above</code>
+<small>Check this against your YAML. If the key is inline, choose Use secret under API → Encryption and save it first. Never enter the key here.</small>
+<details><summary>Preview full YAML</summary><textarea id="yaml" readonly aria-label="Full YAML" spellcheck="false"></textarea></details>
+<footer><button id="copy" disabled>Copy full YAML</button><button id="download" disabled>Download YAML</button></footer>
+<p id="status" role="status"></p>
+</section>
+<aside>Replace the whole file in Builder once, then save, validate and install wirelessly. This page works offline. Builder needs GitHub access to fetch the firmware. For future releases, validate and install again without replacing your YAML.</aside>
+</main>
+<script>
+"use strict";
+const template = {"header": "# Paired panel. Builder downloads Decora when installing updates.\nsubstitutions:\n  name: @name@\n  friendly_name: @friendly@\n\nesphome:\n  name: ${name}\n  friendly_name: ${friendly_name}\n  name_add_mac_suffix: false\n\nwifi:\n@wifi@  id: radio\n  reboot_timeout: 0s\n  ap:\n    ssid: Decora-Setup\n    ap_timeout: 20s\ncaptive_portal:\nprovisioning:\n  timeout: 15min\nota:\n  - platform: esphome\n    encryption: {}\napi:\n  encryption:\n    key: !secret @secret@\n  reboot_timeout: 0s\n\n", "wifi": "  ssid: !secret wifi_ssid\n  password: !secret wifi_password\n", "update": "# === DECORA UPDATE START ===\n# Builder fetches the shared firmware when you validate or install.\npackages:\n  decora:\n    url: https://github.com/JonathanBourassa/esphome-xiao-decora\n    ref: main\n    files: [firmware.yaml]\n    refresh: always\n"};
+function makeConfig(name, friendly, wifi) {
+  if (!/^[a-z][a-z0-9-]{0,29}[a-z0-9]$/.test(name) || /^(true|false|yes|no|on|off|null|y|n)$/.test(name))
+    throw Error("Use the existing device name, such as xiao-decora-office.");
+  const secret = name.replaceAll("-", "_") + "__encryption_key";
+  if (!friendly || /[$\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(friendly) || new TextEncoder().encode(friendly).length > 120)
+    throw Error("Check the friendly name. Use plain text up to 120 bytes.");
+  const values = {name, friendly:JSON.stringify(friendly), secret, wifi:wifi === "builder" ? template.wifi : ""};
+  return {secret, yaml:template.header.replace(/@(name|friendly|secret|wifi)@/g, (_, key)=>values[key]) + template.update};
+}
+const el = id => document.getElementById(id);
+function render() {
+  const name = el("node").value.trim();
+  el("copy").disabled = el("download").disabled = true;
+  el("yaml").value = el("status").textContent = "";
+  el("reference").textContent = "Enter the device name above";
+  if (!name) return;
+  try {
+    const config = makeConfig(name, el("friendly").value.trim(), el("wifi").value);
+    el("reference").textContent = "key: !secret " + config.secret;
+    el("yaml").value = config.yaml;
+    el("copy").disabled = el("download").disabled = false;
+  } catch (error) { el("status").textContent = error.message; }
+}
+for (const id of ["node","friendly","wifi"]) el(id).oninput = render;
+el("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(el("yaml").value);
+    el("status").textContent = "Copied. Validate the YAML in Builder before installing.";
+  } catch {
+    el("yaml").parentElement.open = true;
+    el("yaml").select();
+    el("status").textContent = "Copy the selected YAML with Ctrl+C or Command+C.";
+  }
+};
+function download(filename, yaml) {
+  const a = document.createElement("a");
+  a.download = filename;
+  a.href = URL.createObjectURL(new Blob([yaml], {type:"text/yaml"}));
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 10000);
+};
+el("download").onclick = () => download(el("node").value.trim()+".yaml", el("yaml").value);
+render();
+</script>
+</html>

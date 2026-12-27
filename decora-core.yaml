@@ -1,0 +1,2223 @@
+# Shared Decora logic. Loaded by firmware.yaml and the private development build.
+esphome:
+  min_version: 2026.12.2
+  includes:
+    - <esp_crt_bundle.h>
+    - <atomic>
+  project:
+    name: jonathanbourassa.xiao_decora
+    version: "0.10.1"
+  on_boot:
+    priority: 350
+    then:
+      - lambda: |-
+          ESP_LOGI("decora", "Starting panel");
+          decora::panel.begin(id(${decora_stage | default("stage")}), id(command), id(pair_qr));
+          ESP_LOGI("decora", "Panel ready");
+      - script.execute: panel_keys
+      - script.execute: refresh_room
+      - delay: 65s
+      - lambda: |-
+          ESP_LOGI("decora", "Running for 65s, minimum loop stack free: %u bytes",
+                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+api:
+  on_client_connected:
+    - lambda: |-
+        // Resolve HA's relative media proxy on the paired server, even across VLANs.
+        if (!client_info.starts_with("Home Assistant")) return;
+        auto host = client_address.str();
+        if (host.empty() || host.find_first_not_of("0123456789abcdefABCDEF.:") != std::string::npos) return;
+        if (host.find(':') != std::string::npos) host = "[" + host + "]";
+        id(art_origin) = "http://" + host + ":8123";
+  homeassistant_states: true
+  homeassistant_services: true
+  actions:
+    - action: sync_area
+      variables:
+        area_label: string
+        assistant_label: string
+      then:
+        - lambda: |-
+            if (assistant_label.starts_with("name:") && assistant_label.size() > 5 && assistant_label.size() <= 133)
+              id(pipeline_name) = assistant_label.str().substr(5);
+            // Prefix keeps numeric names and unassigned areas as strings.
+            if (area_label.size() > 22 || !area_label.starts_with("area:")) return;
+            const auto value = area_label.str();
+            if (value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ", 5) == std::string::npos)
+              id(panel_area) = value;
+    - action: record_turn
+      variables:
+        source_satellites: string
+        assistant_name: string
+        question_text: string
+        answer_text: string
+      then:
+        - lambda: |-
+            // Optional satellite reports are display-only. Match a complete entity ID.
+            const auto &linked = id(voice_target).state;
+            if (linked.empty() || source_satellites.size() > 1024 ||
+                source_satellites.str().find("|" + linked + "|") == std::string::npos ||
+                assistant_name.empty() || assistant_name.size() > 96 ||
+                question_text.empty() || question_text.size() > 500 ||
+                answer_text.empty() || answer_text.size() > 500) return;
+            auto &turns = id(assist_history);
+            if (turns.size() == 6) {
+              turns.erase(turns.begin());
+              if (id(pending_reply) >= 0) --id(pending_reply);
+            }
+            turns.push_back({question_text.str(), assistant_name.str(), answer_text.str()});
+            ++id(history_revision);
+    - action: link_choices
+      variables:
+        choices: string
+      then:
+        - lambda: |-
+            // HA edits use a separate ticket so a wizard reply cannot change the link.
+            if (!id(listening_pending).empty() && choices.size() <= 40) {
+              const auto token = "listen" + std::to_string(id(listening_since)) + "|";
+              if (choices.starts_with(token.c_str())) {
+                const auto role = choices.str().substr(token.size());
+                const auto target = id(listening_pending);
+                id(listening_pending).clear();
+                if ((role != "wake" && role != "mute") || millis() - id(listening_since) >= 9000) {
+                  id(listening_error) = true;
+                  return;
+                }
+                const std::string mute = role == "mute" ? target : "";
+                const std::string wake = role == "wake" ? target : "";
+                if (id(mute_target).state != mute) id(mute_target).make_call().set_value(mute).perform();
+                if (id(wake_target).state != wake) id(wake_target).make_call().set_value(wake).perform();
+                id(listening_target).publish_state(target);
+                return;
+              }
+            }
+            if (choices.size() <= 1200 && choices.str().starts_with(id(link_ticket) + "|") &&
+                !id(link_ticket).empty()) id(link_reply) = choices.str();
+
+
+esp32:
+  board: seeed_xiao_esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+      loop_task_stack_size: 32768
+logger:
+  logs:
+    voice_assistant: WARN
+    online_image: WARN
+    # The HTTP client can print signed proxy URLs on error. Use decora.art diagnostics.
+    http_request: NONE
+http_request:
+  timeout: 2500ms
+  verify_ssl: true
+image:
+  - platform: online_image
+    # RAM decoder and LVGL source only. The background task owns all downloads.
+    id: album_art
+    url: http://homeassistant.local:8123/
+    format: AUTO
+    type: RGB565
+    resize: 140x140
+    update_interval: never
+psram:
+  mode: octal
+  speed: 80MHz
+
+text:
+  - platform: template
+    id: voice_target
+    name: Voice satellite
+    icon: mdi:microphone
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 255
+    pattern: '^(?:assist_satellite\.[a-z0-9_]+)?$'
+  - platform: template
+    id: speaker_target
+    name: Satellite speaker
+    icon: mdi:speaker
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 255
+    pattern: '^(?:media_player\.[a-z0-9_]+)?$'
+  - platform: template
+    id: music_target
+    name: Music Assistant player
+    icon: mdi:music
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 255
+    pattern: '^(?:media_player\.[a-z0-9_]+)?$'
+  - platform: template
+    # Retain the original names and traits so ESPHome restores both switch types.
+    id: mute_target
+    internal: true
+    name: Microphone mute switch
+    icon: mdi:microphone-off
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 255
+    pattern: '^(?:switch\.[a-z0-9_]+)?$'
+  - platform: template
+    id: wake_target
+    internal: true
+    name: Voice assistant enable switch
+    icon: mdi:assistant
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 255
+    pattern: '^(?:switch\.[a-z0-9_]+)?$'
+  - platform: template
+    id: listening_target
+    name: Voice listening control
+    icon: mdi:microphone-settings
+    entity_category: config
+    mode: text
+    max_length: 255
+    pattern: '^(?:switch\.[a-z0-9_]+)?$'
+    set_action:
+      - lambda: |-
+          // Keep the existing link until HA confirms the switch type using the wizard filters.
+          id(listening_pending).clear();
+          id(listening_error) = false;
+          if (x.empty()) {
+            if (!id(mute_target).state.empty()) id(mute_target).make_call().set_value("").perform();
+            if (!id(wake_target).state.empty()) id(wake_target).make_call().set_value("").perform();
+            id(listening_target).publish_state("");
+            return;
+          }
+          if ((x == id(mute_target).state && id(wake_target).state.empty()) ||
+              (x == id(wake_target).state && id(mute_target).state.empty())) {
+            id(listening_target).publish_state(x);
+            return;
+          }
+          if (!x.starts_with("switch.") || x.size() <= 7 || x.size() > 255 ||
+              x.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_", 7) != std::string::npos) {
+            id(listening_error) = true;
+            return;
+          }
+          id(listening_since) = millis();
+          const auto ticket = "listen" + std::to_string(id(listening_since));
+          id(listening_pending) = x;
+          id(find_links).execute("mute", "check", x, "0", ticket);
+
+# Tap-to-talk only. The display board's PDM clock is D0, data is D1.
+i2s_audio:
+  - id: panel_i2s
+    i2s_lrclk_pin: GPIO1
+microphone:
+  - platform: i2s_audio
+    id: panel_mic
+    i2s_audio_id: panel_i2s
+    adc_type: external
+    i2s_din_pin: GPIO2
+    pdm: true
+    channel: left
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    correct_dc_offset: true
+voice_assistant:
+  id: panel_assist
+  microphone: panel_mic
+  use_wake_word: false
+  noise_suppression_level: 2
+  auto_gain: 24dBFS
+  on_listening:
+    - lambda: |-
+        if (id(talk_phase) == "starting") id(talk_phase) = "listening";
+  on_stt_vad_end:
+    - lambda: |-
+        if (id(talk_phase) == "listening") id(talk_phase) = "processing";
+  on_stt_end:
+    - lambda: |-
+        if (id(talk_phase) == "listening") id(talk_phase) = "processing";
+        if (id(talk_phase) != "processing" || x.empty() || id(pending_reply) >= 0) return;
+        auto &turns = id(assist_history);
+        if (turns.size() == 6) turns.erase(turns.begin());
+        turns.push_back({x, id(pipeline_name), ""});
+        id(pending_reply) = int(turns.size()) - 1;
+  on_tts_start:
+    - lambda: |-
+        // TTS start contains the spoken text. TTS end contains a playback URL.
+        if (id(talk_phase) != "processing" || id(pending_reply) < 0 || x.empty()) return;
+        id(assist_history)[id(pending_reply)][2] = x;
+        id(pending_reply) = -1;
+  on_tts_end:
+    - lambda: |-
+        // Route this tap's response to the linked speaker, never the Music Assistant player.
+        auto &phase = id(talk_phase);
+        if (phase != "processing" && phase != "listening") return;
+        const auto &output = id(talk_output);
+        if (output.empty() || output != id(speaker_target).state ||
+            !(x.starts_with("http://") || x.starts_with("https://"))) {
+          phase = "error";
+          return;
+        }
+        api::CustomAPIDevice ha;
+        ha.call_homeassistant_service("media_player.play_media",
+          {{"entity_id", output}, {"media_content_id", x},
+           {"media_content_type", "music"}, {"announce", "true"}});
+        phase = "sent";
+  on_end:
+    - lambda: |-
+        auto &phase = id(talk_phase);
+        if (phase == "processing") phase = "done";
+        else if (phase == "starting" || phase == "listening") phase = "error";
+  on_error:
+    - lambda: |-
+        if (!id(talk_phase).empty() && id(talk_phase) != "sent") id(talk_phase) = "error";
+  on_client_disconnected:
+    - lambda: |-
+        id(talk_phase).clear();
+        id(talk_output).clear();
+
+globals:
+  - id: assist_history
+    type: 'std::vector<std::array<std::string, 3>>'
+    restore_value: false
+  - id: pending_reply
+    type: int
+    initial_value: "-1"
+  - id: history_revision
+    type: uint32_t
+    initial_value: "0"
+  - id: pipeline_name
+    type: std::string
+    initial_value: '"Assist"'
+  - id: talk_phase
+    type: std::string
+  - id: talk_output
+    type: std::string
+  - id: direct_playback
+    type: bool
+    initial_value: "false"
+  - id: playback_active
+    type: bool
+    initial_value: "false"
+  - id: record_playing
+    type: bool
+    initial_value: "false"
+  - id: art_origin
+    type: std::string
+  - id: art_request
+    type: std::string
+  - id: art_result
+    type: int
+    initial_value: "0"
+  - id: art_https
+    type: std::string
+    initial_value: '"${decora_art_https | default("")}"'
+  - id: mic_state
+    type: int
+    initial_value: "-1"
+  - id: wake_state
+    type: std::string
+  - id: listening_pending
+    type: std::string
+  - id: listening_since
+    type: uint32_t
+    initial_value: '0'
+  - id: listening_error
+    type: bool
+    initial_value: 'false'
+  - id: link_ticket
+    type: std::string
+  - id: link_reply
+    type: std::string
+  - id: link_open
+    type: bool
+    initial_value: 'false'
+  - id: panel_area
+    type: std::string
+
+text_sensor:
+  - platform: template
+    id: room_status
+    name: Device links
+    icon: mdi:link
+    entity_category: diagnostic
+    update_interval: never
+
+select:
+  - platform: template
+    id: ui_language
+    name: Language
+    icon: mdi:translate
+    entity_category: config
+    # The saved value is an index. Keep this order when adding languages.
+    options: ["Français", "English"]
+    initial_option: "Français"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: decora::panel.set_language(i);
+  - platform: template
+    id: history_style
+    name: History style
+    icon: mdi:message-text-outline
+    entity_category: config
+    options: ["Transcript", "Chat bubbles"]
+    initial_option: "Transcript"
+    optimistic: true
+    restore_value: true
+event:
+  - platform: template
+    internal: true
+    id: command
+    event_types:
+      - assist
+      - mute
+      - wake
+      - volume_up
+      - volume_down
+      - music_up
+      - music_down
+      - previous
+      - play_pause
+      - next
+
+spi:
+  clk_pin: GPIO7
+  mosi_pin: GPIO9
+i2c:
+  sda: GPIO5
+  scl: GPIO6
+  frequency: 100kHz
+  scan: false
+output:
+  - platform: ledc
+    id: lcd_pwm
+    pin: GPIO12
+number:
+  - platform: template
+    id: screen_timeout
+    name: Screen timeout
+    icon: mdi:timer-outline
+    entity_category: config
+    unit_of_measurement: min
+    mode: box
+    min_value: 0
+    max_value: 120
+    step: 1
+    initial_value: 5
+    optimistic: true
+    restore_value: true
+light:
+  - platform: monochromatic
+    id: panel_backlight
+    output: lcd_pwm
+    name: Backlight
+    restore_mode: ALWAYS_ON
+    default_transition_length: 150ms
+switch:
+  - platform: gpio
+    id: sd_cs
+    pin: GPIO43
+    restore_mode: ALWAYS_ON
+
+display:
+  - platform: mipi_spi
+    id: lcd
+    model: ST7789V
+    dimensions: {width: 172, height: 320, offset_width: 34}
+    color_order: bgr
+    transform: {mirror_x: true, mirror_y: false, swap_xy: false}
+    invert_colors: false
+    # JD9853A needs to be awake before mipi_spi writes COLMOD (RGB565).
+    # ESPHome appends the pixel format and display-on commands automatically.
+    init_sequence:
+      - delay 120ms
+      - [0x11]              # Sleep out
+      - delay 120ms
+      - [0x13]              # Normal mode
+      - [0xB0, 0x00, 0xE0]  # RAMCTRL as used by Seeed's 1.47-inch driver
+    pixel_mode: 16bit
+    data_rate: 20MHz
+    cs_pin: GPIO3
+    dc_pin: GPIO4
+    reset_pin: GPIO13
+    update_interval: never
+    auto_clear_enabled: false
+touchscreen:
+  - platform: axs5106l
+    id: touch
+    display: lcd
+    # USB at the top: the AXS5106L reports X from right to left.
+    transform:
+      mirror_x: true
+lvgl:
+  displays: [lcd]
+  touchscreens: [touch]
+  buffer_size: 25%
+  bg_color: 0x071324
+  widgets:
+    - obj:
+        id: stage
+        align: CENTER
+        y: -64
+        width: 110
+        height: 110
+        pad_all: 0
+        border_width: 0
+        bg_opa: TRANSP
+        scrollable: false
+    - image:
+        id: cover_image
+        src: album_art
+        hidden: true
+        clickable: false
+    - qrcode:
+        id: pair_qr
+        size: 124
+        align: CENTER
+        hidden: true
+        text: ${decora_setup_qr | default("Decora-Setup")}
+    # These fonts are also used by panel.h.
+    - label: {hidden: true, text: "", text_font: unscii_8}
+    - label: {hidden: true, text: "", text_font: montserrat_16}
+    - label: {hidden: true, text: "", text_font: montserrat_20}
+    - label: {hidden: true, text: "", text_font: montserrat_24}
+interval:
+  - interval: 15ms
+    then:
+      - script.execute: panel_keys
+      - script.execute: poll_artwork
+  - interval: 250ms
+    then:
+      - script.execute: refresh_room
+      - lambda: |-
+          decora::panel.tick(id(radio).is_connected(), id(radio).is_ap_active());
+      - script.execute: setup_links
+
+button:
+  - platform: template
+    name: Apply device links
+    icon: mdi:check-circle
+    entity_category: config
+    id: apply_room
+    on_press:
+      - wait_until:
+          condition:
+            lambda: return id(listening_pending).empty();
+          timeout: 10s
+      - lambda: global_preferences->sync();
+      - button.press: restart_panel
+  - platform: restart
+    id: restart_panel
+    internal: true
+binary_sensor:
+  - platform: gpio
+    id: usr1
+    pin: {number: GPIO11, inverted: true, mode: INPUT_PULLUP}
+    filters: [delayed_on_off: 25ms]
+  - platform: gpio
+    id: usr2
+    pin: {number: GPIO42, inverted: true, mode: INPUT_PULLUP}
+    filters: [delayed_on_off: 25ms]
+script:
+  # The worker owns the HTTP client. Only this main-loop script accesses the decoder and LVGL.
+  - id: poll_artwork
+    then:
+      - lambda: |-
+          struct CoverJob : runtime_image::DecodeSource {
+            enum : size_t { MAX_BYTES = 512 * 1024 };
+            TaskHandle_t worker{};
+            std::atomic<bool> ready{false}, cancel{false};
+            std::string url;
+            uint8_t *bytes{};
+            size_t length{}, pos{};
+            bool fetched{}, decoding{}, streaming{};
+
+            bool download(esp_http_client_handle_t client) {
+              const uint32_t start = millis();
+              for (int hop = 0; hop <= 3 && !cancel.load(); ++hop) {
+                if (esp_http_client_open(client, 0) != ESP_OK) return false;
+                const int64_t size = esp_http_client_fetch_headers(client);
+                const int status = esp_http_client_get_status_code(client);
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                  if (esp_http_client_set_redirection(client) != ESP_OK) return false;
+                  esp_http_client_close(client);
+                  continue;
+                }
+                if (status != 200 || size < 0 || size > MAX_BYTES || cancel.load()) return false;
+                const size_t capacity = size > 0 ? size_t(size) : size_t(MAX_BYTES);
+                bytes = static_cast<uint8_t *>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (!bytes) return false;
+                while (length < capacity && !cancel.load() && millis() - start < 12000) {
+                  int n = esp_http_client_read(client, reinterpret_cast<char *>(bytes + length),
+                                               std::min<size_t>(4096, capacity - length));
+                  if (n < 0) return false;
+                  length += n;
+                  if (n == 0 || esp_http_client_is_complete_data_received(client)) break;
+                }
+                return length >= 4 && !cancel.load() && esp_http_client_is_complete_data_received(client);
+              }
+              return false;
+            }
+            static void run(void *arg) {
+              auto &job = *static_cast<CoverJob *>(arg);
+              for (;;) {
+                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+                esp_http_client_config_t cfg{};
+                cfg.url = job.url.c_str();
+                cfg.crt_bundle_attach = esp_crt_bundle_attach;
+                cfg.timeout_ms = 2500;
+                cfg.buffer_size_tx = 3072;
+                cfg.disable_auto_redirect = true;
+                auto client = esp_http_client_init(&cfg);
+                job.fetched = client && job.download(client);
+                if (client) esp_http_client_cleanup(client);
+                // Publish the result only after all writes and HTTP cleanup are complete.
+                job.ready.store(true, std::memory_order_release);
+              }
+            }
+            bool start(const std::string &request) {
+              if (!worker && xTaskCreate(run, "decora_art", 12288, this, 1, &worker) != pdPASS) return false;
+              url = request;
+              length = pos = 0;
+              cancel.store(false);
+              ready.store(false);
+              xTaskNotifyGive(worker);
+              return true;
+            }
+            // JPEGDEC can read the completed download a few rows at a time.
+            int32_t read(uint8_t *dst, uint32_t n) override {
+              n = std::min<size_t>(n, length - pos);
+              memcpy(dst, bytes + pos, n);
+              pos += n;
+              return n;
+            }
+            bool seek(uint32_t where) override {
+              if (where > length) return false;
+              pos = where;
+              return true;
+            }
+            int step() {
+              using namespace runtime_image;
+              auto &img = *id(album_art);
+              if (!decoding) {
+                if (!fetched) return -1;
+                ImageFormat format;
+                if (bytes[0] == 0xff && bytes[1] == 0xd8) format = JPEG;
+                else if (!memcmp(bytes, "\x89PNG", 4)) format = PNG;
+                else if (!memcmp(bytes, "BM", 2)) format = BMP;
+                else if (!memcmp(bytes, "qoif", 4)) format = QOI;
+                else return -1;
+                if (!img.begin_decode(length, format)) return -1;
+                streaming = img.decoder_supports_source();
+                if (streaming && img.begin_source(this) != 0) return -1;
+                decoding = true;
+              }
+              if (streaming) {
+                const uint32_t start = micros();
+                int result;
+                do {
+                  result = img.decode_step();
+                } while (result == DECODE_STEP_MORE && micros() - start < 3500);
+                if (result == DECODE_STEP_MORE) return 0;
+                if (result != DECODE_STEP_DONE) return -1;
+              } else {
+                const size_t chunk = std::min<size_t>(length - pos, 4096);
+                int n = img.feed_data(bytes + pos, chunk);
+                // A BMP header and its color table may require a larger first chunk.
+                if (n == 0 && chunk < length - pos) n = img.feed_data(bytes + pos, length - pos);
+                if (n <= 0) return -1;
+                pos += n;
+                if (pos < length && !img.is_decode_finished()) return 0;
+                if (img.decoder_knows_end() && !img.is_decode_finished()) return -1;
+              }
+              return img.end_decode() && img.is_loaded() ? 1 : -1;
+            }
+            void poll() {
+              auto &wanted = id(art_request);
+              if (!url.empty()) {
+                if (url != wanted) cancel.store(true);
+                if (!ready.load(std::memory_order_acquire)) return;
+                if (!cancel.load()) {
+                  const int result = step();
+                  if (!result) return;
+                  if (result > 0) {
+                    lv_obj_center(id(cover_image));
+                    lv_obj_set_hidden(id(cover_image), false);
+                  } else {
+                    id(album_art).release();
+                  }
+                  id(art_result) = result;
+                  wanted.clear();
+                }
+                decoding = false;
+                heap_caps_free(bytes);
+                bytes = nullptr;
+                url.clear();
+              }
+              if (!wanted.empty() && !start(wanted)) {
+                ESP_LOGW("decora.art", "Could not start artwork task");
+                wanted.clear();
+                id(art_result) = -1;
+              }
+            }
+          };
+          static CoverJob job;
+          job.poll();
+
+  # Physical volume keys. Each debounced press has one outcome.
+  - id: panel_keys
+    then:
+      - lambda: |-
+          struct VolumeKeys {
+            struct ScreenSaver {
+              lv_obj_t *shield{};
+              bool was_lit{true}, busy{}, timed_out{};
+
+              void begin() {
+                // Catch the entire wake gesture, even over Assist, setup or transport controls.
+                shield = lv_obj_create(lv_layer_top());
+                lv_obj_remove_style_all(shield);
+                lv_obj_set_size(shield, lv_pct(100), lv_pct(100));
+                lv_obj_set_scrollable(shield, false);
+                lv_obj_set_clickable(shield, true);
+                lv_obj_set_hidden(shield, true);
+                lv_obj_add_event_cb(shield, [](lv_event_t *) {
+                  if (auto *touch = lv_indev_active()) lv_indev_wait_release(touch);
+                  id(panel_backlight).turn_on().perform();
+                }, LV_EVENT_PRESSED, nullptr);
+              }
+
+              void update(bool button) {
+                auto *display = lv_display_get_default();
+                const bool playing = id(playback_active);
+                const bool active = playing || button || !id(talk_phase).empty();
+                bool lit = id(panel_backlight).remote_values.is_on();
+                const float minutes = id(screen_timeout).state;
+                if (!lit && (button || playing || (timed_out && minutes == 0))) {
+                  id(panel_backlight).turn_on().perform();
+                  lit = true;
+                }
+                // LVGL tracks touches anywhere on the panel. Restart the full
+                // interval on release, at playback end and on a manual wake.
+                if ((busy && !active) || (lit && !was_lit)) lv_display_trigger_activity(display);
+                busy = active;
+                if (lit) {
+                  timed_out = !active && minutes > 0 &&
+                              lv_display_get_inactive_time(display) >= uint32_t(minutes * 60000);
+                  if (timed_out) {
+                    id(panel_backlight).turn_off().perform();
+                    lit = false;
+                  }
+                }
+                if (lit != was_lit) {
+                  lv_obj_set_hidden(shield, lit);
+                  was_lit = lit;
+                }
+              }
+            } saver;
+
+            enum Action { NONE, STEP, SHORTCUT };
+            struct Key {
+              uint32_t began{}, released{}, last_step{};
+              bool down{}, pending{}, second{}, repeating{};
+              Action sample(bool pressed, uint32_t now) {
+                const uint32_t gap = now - released;
+                if (pressed && !down) {
+                  down = true;
+                  began = now;
+                  second = pending && gap < 280;
+                  bool due = pending && !second;
+                  pending = false;
+                  return due ? STEP : NONE;
+                }
+                if (!pressed && down) {
+                  down = false;
+                  if (repeating) { repeating = false; return NONE; }
+                  if (second) { second = false; return SHORTCUT; }
+                  released = now;
+                  pending = true;
+                } else if (pressed && now - began >= 450 &&
+                           (!repeating || now - last_step >= 250)) {
+                  repeating = true;
+                  second = false;
+                  last_step = now;
+                  return STEP;
+                } else if (!pressed && pending && gap >= 280) {
+                  pending = false;
+                  return STEP;
+                }
+                return NONE;
+              }
+            } minus, plus;
+            lv_obj_t *lower{}, *raise{}, *music{}, *wifi{}, *qr{}, *ap_note{}, *hint{};
+            bool armed{}, manual_qr{}, blocked{}, was_music{}, online{};
+            lv_obj_t *home{}, *back{};
+            lv_point_t origin{};
+            bool moved{};
+            void watch_swipe(lv_obj_t *obj) {
+              // Keep the starting button until release, even if the finger crosses a neighbour.
+              lv_obj_set_press_lock(obj, true);
+              auto move = [](lv_event_t *e) {
+                auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                auto *in = lv_indev_active();
+                if (!in) return;
+                lv_point_t p;
+                lv_indev_get_point(in, &p);
+                if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+                  self->origin = p;
+                  self->moved = false;
+                  return;
+                }
+                const int dx = p.x - self->origin.x, dy = p.y - self->origin.y;
+                if (std::abs(dx) >= 32 || std::abs(dy) >= 32) self->moved = true;
+                if (std::abs(dx) < 40 || std::abs(dx) <= std::abs(dy)) return;
+                lv_indev_wait_release(in);
+                if (!lv_obj_is_hidden(self->wifi) || !id(talk_phase).empty()) return;
+                if (self->journal.visible()) {
+                  if (dx < 0) self->journal.close();
+                  return;
+                }
+                const bool in_music = !lv_obj_is_hidden(self->music);
+                if (!in_music && dx > 0) { self->journal.show(); return; }
+                if (in_music == (dx > 0)) lv_obj_send_event(self->back, LV_EVENT_CLICKED, nullptr);
+              };
+              lv_obj_add_event_cb(obj, move, LV_EVENT_PRESSED, this);
+              lv_obj_add_event_cb(obj, move, LV_EVENT_PRESSING, this);
+            }
+            static lv_obj_t *shape(lv_obj_t *parent, int size, int radius, unsigned color) {
+              auto *obj = lv_obj_create(parent);
+              lv_obj_remove_style_all(obj);
+              lv_obj_set_size(obj, size, size);
+              lv_obj_center(obj);
+              lv_obj_set_scrollable(obj, false);
+              lv_obj_set_clickable(obj, false);
+              lv_obj_set_style_radius(obj, radius, 0);
+              lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+              lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+              return obj;
+            }
+            // Six turns live in RAM. Only allocate the wrapped labels while reading.
+            struct Journal {
+              // Rasterize each mirrored curve once. Scrolling only blits the small images.
+              struct Tail {
+                lv_obj_t *canvas{};
+                alignas(4) uint32_t pixels[16 * 12]{};
+                const lv_image_dsc_t *image(lv_obj_t *parent, bool user, lv_color_t color) {
+                  if (canvas) return lv_canvas_get_image(canvas);
+                  canvas = lv_canvas_create(parent);
+                  lv_obj_set_hidden(canvas, true);
+                  lv_canvas_set_buffer(canvas, pixels, 16, 12, LV_COLOR_FORMAT_ARGB8888);
+                  lv_layer_t layer;
+                  lv_canvas_init_layer(canvas, &layer);
+                  auto *draw = lv_draw_vector_dsc_create(&layer);
+                  auto *path = lv_vector_path_create(LV_VECTOR_PATH_QUALITY_HIGH);
+                  if (draw && path) {
+                    auto pt = [user](float x, float y) { return lv_fpoint_t{user ? 16-x : x, y}; };
+                    const auto tip = pt(0, 0), outer = pt(2, 12), inner = pt(16, 12);
+                    const auto a = pt(1, 4), b = pt(3, 8), c = pt(16, 9), d = pt(6, 6);
+                    lv_vector_path_move_to(path, &tip);
+                    lv_vector_path_cubic_to(path, &a, &b, &outer);
+                    lv_vector_path_line_to(path, &inner);
+                    lv_vector_path_cubic_to(path, &c, &d, &tip);
+                    lv_vector_path_close(path);
+                    lv_draw_vector_dsc_set_fill_color(draw, color);
+                    lv_draw_vector_dsc_add_path(draw, path);
+                    lv_draw_vector(draw);
+                  }
+                  if (path) lv_vector_path_delete(path);
+                  if (draw) lv_draw_vector_dsc_delete(draw);
+                  lv_canvas_finish_layer(canvas, &layer);
+                  return lv_canvas_get_image(canvas);
+                }
+              } tails[2];
+              lv_obj_t *view{}, *header{}, *body{};
+              bool english{}, bubbles{};
+              uint32_t revision{};
+              bool changed() const {
+                return revision != id(history_revision) || english != (id(ui_language).current_option() == "English") ||
+                       bubbles != (id(history_style).current_option() == "Chat bubbles");
+              }
+              void begin(lv_obj_t *wifi) {
+                view = shape(lv_screen_active(), 172, 0, 0x071324);
+                lv_obj_set_size(view, 172, 320);
+                lv_obj_move_to_index(view, lv_obj_get_index(wifi));
+                lv_obj_set_hidden(view, true);
+                lv_obj_set_clickable(view, true);
+                header = lv_label_create(view);
+                lv_obj_set_style_text_font(header, &lv_font_unscii_8, 0);
+                lv_obj_set_style_text_color(header, lv_color_hex(0x80FFFF), 0);
+                lv_obj_align(header, LV_ALIGN_TOP_MID, 0, 14);
+                body = shape(view, 172, 0, 0x071324);
+                lv_obj_set_size(body, 172, 274);
+                lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, 34);
+                lv_obj_set_clickable(body, true);
+                lv_obj_set_scrollable(body, true);
+                lv_obj_set_scroll_dir(body, LV_DIR_VER);
+                lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
+                lv_obj_set_style_bg_color(body, lv_color_hex(0x538098), LV_PART_SCROLLBAR);
+                lv_obj_set_style_bg_opa(body, LV_OPA_COVER, LV_PART_SCROLLBAR);
+                lv_obj_set_style_width(body, 3, LV_PART_SCROLLBAR);
+              }
+              bool visible() const { return view && !lv_obj_is_hidden(view); }
+              void close() {
+                lv_obj_set_hidden(view, true);
+                lv_obj_clean(body);
+              }
+              // The built-in Montserrat face has no accented Latin glyphs.
+              static std::string printable(const std::string &s) {
+                std::string out;
+                for (size_t i = 0; i < s.size(); ++i) {
+                  uint8_t c = s[i];
+                  if (c < 128) { out += c < 32 && c != '\n' ? ' ' : char(c); continue; }
+                  if (c == 0xC3 && i+1 < s.size() && (uint8_t(s[i+1]) & 0xC0) == 0x80) {
+                    out += "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"[s[++i] & 63];
+                  } else if (s.compare(i, 2, "œ") == 0) { out += "oe"; ++i; }
+                  else if (s.compare(i, 3, "’") == 0) { out += "'"; i += 2; }
+                  else if (s.compare(i, 2, "°") == 0) { out += "°"; ++i; }
+                  else if (c >= 192) out += ' ';
+                }
+                return out;
+              }
+              void show() {
+                english = id(ui_language).current_option() == "English";
+                bubbles = id(history_style).current_option() == "Chat bubbles";
+                revision = id(history_revision);
+                lv_label_set_text(header, english ? "HISTORY" : "JOURNAL");
+                lv_obj_set_hidden(view, false);
+                lv_obj_clean(body);
+                lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
+                int y = 4, latest = 0;
+                auto line = [&](const std::string &value, unsigned color, bool bubble = false) {
+                  auto *label = lv_label_create(body);
+                  lv_obj_set_clickable(label, false);
+                  if (bubble) {
+                    lv_obj_set_style_min_width(label, 34, 0);
+                    lv_obj_set_style_max_width(label, 140, 0);
+                    lv_obj_set_style_pad_hor(label, 9, 0);
+                    lv_obj_set_style_pad_ver(label, 7, 0);
+                  } else lv_obj_set_width(label, 150);
+                  lv_obj_set_style_text_font(label, &lv_font_montserrat_16, 0);
+                  lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+                  lv_obj_set_pos(label, 11, y);
+                  lv_label_set_text(label, printable(value).c_str());
+                  lv_obj_update_layout(label);
+                  y += lv_obj_get_height(label) + 4;
+                  return label;
+                };
+                const auto &turns = id(assist_history);
+                if (turns.empty()) {
+                  y = 60;
+                  line(english ? "No requests yet" : "Journal vide", 0x70F5BE);
+                  y += 8;
+                  line(english ? "Swipe left and tap the circle to talk." :
+                                 "Glissez a gauche et touchez le cercle pour parler.", 0xD8E8F8);
+                }
+                auto message = [&](bool user, const std::string &who, const std::string &value, bool missing) {
+                  auto *name = line(who, user ? 0x80E8FF : 0x70F5BE);
+                  if (bubbles) {
+                    if (user) lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_RIGHT, 0);
+                    y += 8;  // Leave a gap between the tail tip and the speaker name.
+                  }
+                  auto *label = line(value, missing ? 0x90ABC5 : 0xF2F7FF, bubbles);
+                  if (bubbles) {
+                    const auto color = lv_color_hex(user ? 0x10466B : 0x143937);
+                    lv_obj_set_style_bg_color(label, color, 0);
+                    lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
+                    lv_obj_set_style_radius(label, 11, 0);
+                    if (user) lv_obj_set_x(label, 161 - lv_obj_get_width(label));
+                    auto *tail = lv_image_create(body);
+                    lv_obj_set_clickable(tail, false);
+                    lv_image_set_src(tail, tails[user].image(view, user, color));
+                    // Overlap the rounded shoulder by two pixels to avoid a hairline.
+                    lv_obj_align_to(tail, label, user ? LV_ALIGN_OUT_TOP_RIGHT : LV_ALIGN_OUT_TOP_LEFT,
+                                    user ? -8 : 8, 2);
+                  }
+                };
+                for (const auto &turn : turns) {
+                  if (y > 4) {
+                    auto *rule = shape(body, 146, 0, 0x254364);
+                    lv_obj_set_height(rule, 1);
+                    lv_obj_align(rule, LV_ALIGN_TOP_MID, 0, y + 6);
+                    y += 24;
+                  }
+                  latest = y - 4;
+                  message(true, english ? "You:" : "Vous:", turn[0], false);
+                  y += 9;
+                  message(false, turn[1] + ":", turn[2].empty() ?
+                    (english ? "No spoken reply" : "Pas de reponse") : turn[2], turn[2].empty());
+                }
+                lv_obj_update_layout(body);
+                lv_obj_scroll_to_y(body, std::min(latest, std::max(0, y - 4 - int(lv_obj_get_height(body)))), LV_ANIM_OFF);
+              }
+            } journal;
+            // The microphone task only publishes a level. All graphics stay on the UI thread.
+            struct Listening {
+              std::atomic<unsigned> sample{0};
+              lv_obj_t *view{}, *halo{}, *ring{}, *bars[5]{}, *title{}, *hint{};
+              std::string last;
+              uint32_t began{}, last_pcm{}, painted{};
+              int level{}, drawn{-1};
+              bool english{}, live{};
+              void capture(const microphone::AudioCapture &frame) {
+                const auto data = frame.data;
+                const size_t count = data.size() / 2;
+                if (!count) return;
+                uint32_t sum = 0;
+                for (size_t i = 0; i < count; ++i) {
+                  int16_t pcm;
+                  memcpy(&pcm, data.data() + 2*i, 2);
+                  sum += std::abs(int(pcm));
+                }
+                // Zero marks an absent buffer. Actual silence is a valid live reading.
+                sample.store(1 + sum / count, std::memory_order_relaxed);
+              }
+              void begin(lv_obj_t *parent) {
+                view = shape(parent, 172, 0, 0x071324);
+                lv_obj_set_size(view, 172, 170);
+                lv_obj_align(view, LV_ALIGN_TOP_MID, 0, 34);
+                lv_obj_set_hidden(view, true);
+                lv_obj_set_clickable(view, true);
+                lv_obj_add_event_cb(view, [](lv_event_t *) {
+                  auto &phase = id(talk_phase);
+                  if (phase == "starting" || phase == "listening") {
+                    phase.clear();
+                    id(talk_output).clear();
+                    id(panel_assist).request_stop();
+                  }
+                }, LV_EVENT_CLICKED, nullptr);
+                halo = shape(view, 86, LV_RADIUS_CIRCLE, 0x10364B);
+                ring = shape(view, 70, LV_RADIUS_CIRCLE, 0x071324);
+                for (auto *circle : {halo, ring}) {
+                  lv_obj_align(circle, LV_ALIGN_CENTER, 0, -25);
+                  lv_obj_set_style_border_width(circle, circle == ring ? 3 : 1, 0);
+                }
+                for (int i=0; i<5; ++i) {
+                  bars[i] = shape(view, 5, LV_RADIUS_CIRCLE, 0xAAEFFF);
+                  lv_obj_align(bars[i], LV_ALIGN_CENTER, (i-2)*9, -25);
+                }
+                auto label = [&](const lv_font_t *font, int y) {
+                  auto *l = lv_label_create(view);
+                  lv_obj_set_style_text_font(l, font, 0);
+                  lv_obj_set_style_text_color(l, lv_color_hex(0xEDF6FF), 0);
+                  lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+                  return l;
+                };
+                title = label(&lv_font_montserrat_20, 119);
+                hint = label(&lv_font_unscii_8, 150);
+                lv_obj_set_style_text_letter_space(hint, 1, 0);
+                id(panel_mic).add_data_callback([this](const microphone::AudioCapture &frame) { capture(frame); });
+              }
+              void update(uint32_t now) {
+                if (!view) return;
+                auto &phase = id(talk_phase);
+                if (phase.empty() && last.empty()) return;
+                const bool en = id(ui_language).current_option() == "English";
+                const bool changed = phase != last;
+                if (changed) {
+                  began = now;
+                  if (phase == "starting") sample.store(0);
+                  level = 0;
+                  drawn = -1;
+                  last = phase;
+                  lv_obj_set_hidden(view, phase.empty());
+                  if (phase.empty()) {
+                    id(talk_output).clear();
+                    sample.store(0);
+                    return;
+                  }
+                }
+                if (!changed && en == english && now - painted < 30) return;
+                const unsigned data = sample.exchange(0, std::memory_order_relaxed);
+                if (data) last_pcm = now;
+                const bool listening = phase == "listening";
+                const bool ready = listening && (data || (live && now - last_pcm < 350));
+                const bool starting = phase == "starting" || (listening && !ready);
+                const bool processing = phase == "processing";
+                const bool error = phase == "error";
+                const uint32_t age = now - began;
+                if ((phase == "starting" && age > 8000) ||
+                    (listening && (age > 30000 || (!ready && age > 800 && now - last_pcm > 800))) ||
+                    (processing && age > 60000)) {
+                  phase = "error";
+                  id(panel_assist).request_stop();
+                  return;
+                }
+                if (!starting && !listening && !processing && age >= (error ? 2200u : 1100u)) {
+                  phase.clear();
+                  return;
+                }
+                if (changed || live != ready || en != english) {
+                  english = en;
+                  live = ready;
+                  drawn = -1;
+                  const auto accent = lv_color_hex(ready ? 0x55FFBF : error ? 0xFF826B :
+                                                   processing ? 0xFFC066 : 0x36CCFF);
+                  lv_obj_set_style_border_color(ring, accent, 0);
+                  lv_obj_set_style_border_color(halo, accent, 0);
+                  lv_obj_set_style_bg_color(halo, lv_color_hex(ready ? 0x0A403D : 0x10304A), 0);
+                  lv_obj_set_style_text_color(hint, accent, 0);
+                  for (auto *bar : bars) lv_obj_set_style_bg_color(bar, accent, 0);
+                  lv_label_set_text(title, ready ? (en ? "Listening" : "A l'ecoute") :
+                    starting ? (en ? "Starting" : "Demarrage") : processing ? (en ? "Processing" : "Traitement") :
+                    error ? (en ? "Try again" : "Reessayer") : phase == "sent" ?
+                    (en ? "Reply sent" : "Envoye") : (en ? "Done" : "Termine"));
+                  lv_label_set_text(hint, ready ? (en ? "SPEAK NOW" : "PARLEZ") :
+                    starting ? (en ? "PLEASE WAIT" : "PATIENTER") : error ? "ASSIST" : "HOME ASSISTANT");
+                }
+                painted = now;
+                // Compress the range for quiet speech, attack quickly and decay gently.
+                int amplitude = ready && data > 41 ? int(data) - 41 : 0;
+                int target = amplitude * 100 / (amplitude + 550);
+                level = target > level ? (target*3 + level)/4 : (target + level*4)/5;
+                const int size = ready ? 82 + level*30/100 : 82;
+                if (drawn == level) return;
+                drawn = level;
+                lv_obj_set_size(halo, size, size);
+                lv_obj_set_size(ring, size-14, size-14);
+                for (int i=0; i<5; ++i) {
+                  const int rank = 2-std::abs(i-2);
+                  lv_obj_set_height(bars[i], 6 + rank*6 + (rank+1)*level/9);
+                }
+              }
+            } listening;
+            struct Lottie {
+              lv_obj_t *widget{};
+              lv_anim_t *animation{};
+              void *pixels{};
+              const char *source{};
+              void mount(lv_obj_t *sleeve, const char *data, int size = 132) {
+                // ThorVG cannot replace a loaded picture. Keep a single canvas across sources.
+                if (source == data) return;
+                if (widget) lv_obj_delete(widget);
+                widget = nullptr;
+                animation = nullptr;
+                source = data;
+                const size_t bytes = lv_draw_buf_width_to_stride(size, LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED) * size;
+                if (!pixels) pixels = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!pixels) return;
+                widget = lv_lottie_create(sleeve);
+                if (widget) {
+                  lv_obj_set_clickable(widget, false);
+                  lv_obj_set_scrollable(widget, false);
+                  lv_lottie_set_buffer(widget, size, size, pixels);
+                  lv_obj_center(widget);
+                  lv_lottie_set_src_data(widget, data, strlen(data));
+                  animation = lv_lottie_get_anim(widget);
+                  if (animation && animation->duration && animation->end_value > 0) {
+                    lv_anim_pause(animation);
+                    return;
+                  }
+                  lv_obj_delete(widget);
+                  widget = nullptr;
+                  animation = nullptr;
+                }
+                heap_caps_free(pixels);
+                pixels = nullptr;
+              }
+              void show(bool visible, bool playing) {
+                if (!animation) return;
+                if (lv_obj_is_hidden(widget) == visible) lv_obj_set_hidden(widget, !visible);
+                if (visible && playing) {
+                  if (lv_anim_is_paused(animation)) lv_anim_resume(animation);
+                } else if (!lv_anim_is_paused(animation)) lv_anim_pause(animation);
+              }
+            } record, mic;
+            // Frames 0..8 are the live mic and the red mute mark. Drive a paused Lottie
+            // toward the state reported by HA so the icon only changes on confirmation.
+            lv_obj_t *mic_caption{};
+            int mic_frame{}, mic_display{-2};
+            uint32_t mic_tick{};
+            void mount_mic(lv_obj_t *button, lv_obj_t *caption) {
+              static const char data[] = R"mic({"v":"5.7.4","fr":30,"ip":0,"op":10,"w":64,"h":64,"nm":"Decora microphone","ddd":0,"assets":[],"layers":[{"ddd":0,"ind":1,"ty":4,"nm":"Mute","sr":1,"ks":{"o":{"a":1,"k":[{"t":0,"s":[0],"e":[100],"i":{"x":[0.4],"y":[1]},"o":{"x":[0.2],"y":[0.3]}},{"t":8,"s":[100]}]},"r":{"a":0,"k":0},"p":{"a":0,"k":[32,32,0]},"a":{"a":0,"k":[0,0,0]},"s":{"a":1,"k":[{"t":0,"s":[65,65,100],"e":[100,100,100],"i":{"x":[0.4],"y":[1]},"o":{"x":[0.2],"y":[0.3]}},{"t":8,"s":[100,100,100]}]}},"ao":0,"shapes":[{"ty":"gr","it":[{"ty":"el","d":1,"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[55,55]}},{"ty":"sh","ks":{"a":0,"k":{"i":[[0,0],[0,0]],"o":[[0,0],[0,0]],"v":[[-19.6,-19.6],[19.6,19.6]],"c":false}}},{"ty":"st","c":{"a":0,"k":[1,0.21,0.28,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4.6},"lc":2,"lj":2},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},{"ty":"gr","it":[{"ty":"sh","ks":{"a":0,"k":{"i":[[0,0],[0,0]],"o":[[0,0],[0,0]],"v":[[-19.6,-19.6],[19.6,19.6]],"c":false}}},{"ty":"st","c":{"a":0,"k":[0.03,0.07,0.14,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":7.5},"lc":2,"lj":2},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]}],"ip":0,"op":10,"st":0,"bm":0},{"ddd":0,"ind":2,"ty":4,"nm":"Microphone","sr":1,"ks":{"o":{"a":0,"k":100},"r":{"a":0,"k":0},"p":{"a":0,"k":[32,32,0]},"a":{"a":0,"k":[0,0,0]},"s":{"a":0,"k":[100,100,100]}},"ao":0,"shapes":[{"ty":"gr","it":[{"ty":"rc","d":1,"p":{"a":0,"k":[0,-6]},"s":{"a":0,"k":[14,25]},"r":{"a":0,"k":7}},{"ty":"fl","c":{"a":0,"k":[0.75,0.93,1,1]},"o":{"a":0,"k":100},"r":1},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},{"ty":"gr","it":[{"ty":"sh","ks":{"a":0,"k":{"i":[[0,0],[0,0],[-6.63,0],[0,6.63],[0,0]],"o":[[0,0],[0,6.63],[6.63,0],[0,0],[0,0]],"v":[[-12,-4],[-12,0],[0,12],[12,0],[12,-4]],"c":false}}},{"ty":"sh","ks":{"a":0,"k":{"i":[[0,0],[0,0]],"o":[[0,0],[0,0]],"v":[[0,12],[0,18]],"c":false}}},{"ty":"sh","ks":{"a":0,"k":{"i":[[0,0],[0,0]],"o":[[0,0],[0,0]],"v":[[-6,18],[6,18]],"c":false}}},{"ty":"st","c":{"a":0,"k":[0.75,0.93,1,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":3.6},"lc":2,"lj":2},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]}],"ip":0,"op":10,"st":0,"bm":0}]})mic";
+              lv_obj_set_pos(button, 51, 210);
+              lv_obj_set_size(button, 70, 70);
+              lv_obj_set_ext_click_area(button, 0);
+              lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+              lv_obj_set_style_bg_opa(button, LV_OPA_30, LV_STATE_PRESSED);
+              lv_obj_add_event_cb(button, [](lv_event_t *) {
+                if (!id(wake_target).state.empty()) id(command).trigger("wake");
+              }, LV_EVENT_CLICKED, nullptr);
+              mic.mount(button, data, 64);
+              lv_obj_set_hidden(caption, true);
+              if (!mic.widget) {
+                // Keep a readable status if the canvas could not be allocated.
+                mic_caption = lv_label_create(button);
+                lv_obj_set_style_text_font(mic_caption, &lv_font_unscii_8, 0);
+                lv_obj_set_style_text_color(mic_caption, lv_color_hex(0xBCEBFF), 0);
+                lv_obj_center(mic_caption);
+              }
+            }
+            void update_mic(uint32_t now) {
+              const int state = id(mic_state);
+              if (mic_display != state) {
+                mic_display = state;
+                if (mic.widget)
+                  lv_obj_set_style_opa(mic.widget, state < 0 ? LV_OPA_40 : LV_OPA_COVER, 0);
+                else if (mic_caption)
+                  lv_label_set_text(mic_caption, state < 0 ? "MIC --" : state ? "MIC OFF" : "MIC ON");
+              }
+              const int target = state == 1 ? 8 : 0;
+              if (!mic.animation || mic_frame == target || !lv_obj_is_visible(mic.widget)) return;
+              if (state >= 0 && now - mic_tick < 30) return;
+              mic_tick = now;
+              mic_frame = state < 0 ? 0 : mic_frame + (target > mic_frame ? 1 : -1);
+              mic.animation->exec_cb(mic.widget, mic_frame);
+            }
+            bool was_direct{};
+            void update_record() {
+              // ThorVG reads shape properties after "ty". Keep the order in the source JSON.
+              // Lift only the two groove strokes in the pinned vinyl package for the small LCD.
+              static const char ma[] = R"disc(${decora_vinyl | string | replace('[0.251, 0.3843, 0.4863, 1]', '[0.5216, 0.7294, 0.8588, 1]') | replace("'", '"') | replace('True', 'true') | replace('False', 'false')})disc";
+              static const char ha[] = R"disc(${decora_ha | string | replace('[0.251, 0.3843, 0.4863, 1]', '[0.5216, 0.7294, 0.8588, 1]') | replace("'", '"') | replace('True', 'true') | replace('False', 'false')})disc";
+              const bool showing = lv_obj_is_hidden(id(cover_image)) && lv_obj_is_hidden(wifi) &&
+                                   !lv_obj_is_hidden(music);
+              const bool direct = id(direct_playback);
+              if (showing && record.source != (direct ? ha : ma)) {
+                record.mount(lv_obj_get_parent(id(cover_image)), direct ? ha : ma);
+                lv_obj_move_foreground(id(cover_image));
+              }
+              record.show(showing, id(record_playing));
+            }
+            void arrange_music() {
+              if (!music || !back || !home) return;
+              // The pinned panel owns the mode state and automatic playback switching.
+              // Retain its mode callback without reserving a row for a back button.
+              lv_obj_set_hidden(back, true);
+              journal.begin(wifi);
+              watch_swipe(journal.view);
+              watch_swipe(journal.body);
+              for (auto *view : {home, music}) {
+                watch_swipe(view);
+                for (uint32_t i = 0; i < lv_obj_get_child_count(view); ++i) {
+                  auto *obj = lv_obj_get_child(view, i);
+                  if (!lv_obj_check_type(obj, &lv_label_class)) {
+                    if (view == home && lv_obj_get_y(obj) == 37) {
+                      lv_obj_set_hidden(obj, true);
+                      continue;
+                    }
+                    watch_swipe(obj);
+                    continue;
+                  }
+                  const int y = lv_obj_get_style_y(obj, LV_PART_MAIN);
+                  if (view == home) {
+                    // Fit "Home Assistant" between the page dots and gear without scrolling.
+                    if (y < 32) {
+                      lv_obj_set_width(obj, 114);
+                      lv_obj_set_style_text_letter_space(obj, 0, 0);
+                      lv_obj_align(obj, LV_ALIGN_TOP_MID, 3, y);
+                    }
+                    continue;
+                  }
+                  if (!strcmp(lv_label_get_text(obj), "MUSIC ASSISTANT")) lv_obj_set_hidden(obj, true);
+                  else if (y == 88) lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 175);  // artist
+                  else if (y == 55) lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 198);  // song
+                  else {
+                    lv_obj_set_width(obj, 106);
+                    lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 13);  // playback state
+                  }
+                }
+              }
+              int page = 0;
+              for (auto *view : {journal.view, home, music}) {
+                for (int i = 0; i < 3; ++i) {
+                  auto *dot = shape(view, 4, LV_RADIUS_CIRCLE, page == i ? 0x70F5BE : 0x35536B);
+                  lv_obj_align(dot, LV_ALIGN_TOP_LEFT, 10 + 8*i, 16);
+                }
+                ++page;
+              }
+              // The original target ends above the prompt and gates taps on the remote mic.
+              // Own the whole pulse/status area. The listening overlay above it handles cancel.
+              auto *talk = shape(home, 172, 0, 0x306080);
+              lv_obj_set_height(talk, 169);
+              lv_obj_align(talk, LV_ALIGN_TOP_MID, 0, 36);
+              lv_obj_set_style_bg_opa(talk, LV_OPA_TRANSP, 0);
+              lv_obj_set_style_bg_opa(talk, LV_OPA_30, LV_STATE_PRESSED);
+              lv_obj_set_clickable(talk, true);
+              watch_swipe(talk);
+              lv_obj_add_event_cb(talk, [](lv_event_t *e) {
+                auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                // A stationary release always starts the XIAO mic. Swipes only navigate.
+                if (!self->moved) id(command).trigger("assist");
+              }, LV_EVENT_CLICKED, this);
+              listening.begin(home);
+              auto *sleeve = shape(music, 140, 9, 0x10263D);
+              lv_obj_align(sleeve, LV_ALIGN_TOP_MID, 0, 30);
+              lv_obj_set_style_clip_corner(sleeve, true, 0);
+              lv_obj_set_parent(id(cover_image), sleeve);
+              // Letterbox non-square art without letting the record show through.
+              lv_obj_set_size(id(cover_image), 140, 140);
+              lv_obj_set_style_bg_color(id(cover_image), lv_color_hex(0x10263D), 0);
+              lv_obj_set_style_bg_opa(id(cover_image), LV_OPA_COVER, 0);
+              lv_obj_center(id(cover_image));
+            }
+            void begin(lv_obj_t *code) {
+              saver.begin();
+              qr = code;
+              wifi = lv_obj_get_parent(qr);
+              auto *screen = lv_screen_active();
+              lv_obj_update_layout(screen);
+              // Keep the panel's original volume callbacks for Assist/Music routing.
+              // Only physical presses can invoke them once their tiles are hidden.
+              for (uint32_t i = 0; i < lv_obj_get_child_count(screen); ++i) {
+                auto *view = lv_obj_get_child(screen, i);
+                if (view == wifi) continue;
+                if (lv_obj_check_type(view, &lv_label_class)) {
+                  if (!strcmp(lv_label_get_text(view), "VOL"))
+                    lv_obj_align(view, LV_ALIGN_TOP_MID, 0, 296);
+                  continue;
+                }
+                for (uint32_t j = 0; j < lv_obj_get_child_count(view); ++j) {
+                  auto *obj = lv_obj_get_child(view, j);
+                  if (lv_obj_check_type(obj, &lv_label_class)) {
+                    // Reserve the top-right gear and let long assistant names scroll.
+                    if (lv_obj_get_width(view) == 172 && lv_obj_get_y(obj) < 32) {
+                      int top = lv_obj_get_y(obj);
+                      lv_obj_set_width(obj, 106);
+                      lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+                      lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, top);
+                    }
+                    const char *symbol = lv_label_get_text(obj);
+                    if (!strcmp(symbol, "USR2 / WI-FI")) hint = obj;
+                    if (!strcmp(symbol, LV_SYMBOL_MINUS)) lower = view;
+                    if (!strcmp(symbol, LV_SYMBOL_PLUS)) raise = view;
+                    if (view == lower || view == raise) lv_obj_set_hidden(view, true);
+                    continue;
+                  }
+                  if (lv_obj_get_child_count(obj) != 1) continue;
+                  auto *label = lv_obj_get_child(obj, 0);
+                  if (!lv_obj_check_type(label, &lv_label_class)) continue;
+                  int y = lv_obj_get_y(obj);
+                  if (y == 148) {
+                    music = view;
+                    lv_obj_set_y(obj, 230);
+                    lv_obj_set_height(obj, 55);
+                  } else if (y == 205) {
+                    if (view == music) { back = obj; continue; }
+                    home = view;
+                    // The pinned panel puts MIC on the left and the Music shortcut on the right.
+                    // Leave its label alive for language changes, but remove its touch target.
+                    if (lv_obj_get_x(obj) > 86) {
+                      lv_obj_set_hidden(obj, true);
+                      continue;
+                    }
+                    mount_mic(obj, label);
+                    continue;
+                  } else continue;
+                  lv_obj_set_ext_click_area(obj, 2);
+                }
+              }
+              arrange_music();
+              ap_note = lv_label_create(wifi);
+              lv_obj_set_style_text_font(ap_note, &lv_font_unscii_8, 0);
+              lv_obj_set_style_text_color(ap_note, lv_color_hex(0x80ffff), 0);
+              lv_label_set_text(ap_note, "DECORA-SETUP / OFF");
+              lv_obj_align(ap_note, LV_ALIGN_TOP_MID, 0, 67);
+              lv_obj_set_hidden(ap_note, true);
+            }
+            void update(bool down, bool up, uint32_t now) {
+              saver.update(down || up);
+              if (journal.visible()) {
+                if (id(link_open) || !lv_obj_is_hidden(music) || !lv_obj_is_hidden(wifi) || !id(talk_phase).empty())
+                  journal.close();
+                else if (journal.changed()) journal.show();
+              }
+              listening.update(now);
+              update_mic(now);
+              if (music) update_record();
+              if (hint && !strcmp(lv_label_get_text(hint), "USR2 / WI-FI"))
+                lv_label_set_text(hint, "2X + / WI-FI");
+              if (manual_qr) {
+                manual_qr = !lv_obj_is_hidden(wifi);
+                lv_obj_set_hidden(ap_note, !manual_qr || id(radio).is_ap_active());
+                if (manual_qr && lv_obj_is_hidden(qr)) lv_obj_set_hidden(qr, false);
+              }
+              if (!armed || (down && up)) {
+                armed = !down && !up;
+                minus = plus = {};
+                return;
+              }
+              bool playing = music && !lv_obj_is_hidden(music);
+              bool connected = id(radio).is_connected() &&
+                               api::global_api_server->is_connected_with_state_subscription();
+              // Never transfer a pending volume change or hold to a different player.
+              if (playing != was_music || connected != online || (playing && was_direct != id(direct_playback))) blocked = true;
+              was_direct = id(direct_playback);
+              was_music = playing;
+              online = connected;
+              auto a = minus.sample(down, now);
+              auto b = plus.sample(up, now);
+              if (a == SHORTCUT) {
+                id(restart_panel).press();
+                return;
+              }
+              if (b == SHORTCUT) {
+                decora::panel.toggle_setup();
+                manual_qr = !lv_obj_is_hidden(wifi);
+                return;
+              }
+              if (online && !blocked && lv_obj_is_hidden(wifi)) {
+                if (a == STEP && lower) lv_obj_send_event(lower, LV_EVENT_CLICKED, nullptr);
+                if (b == STEP && raise) lv_obj_send_event(raise, LV_EVENT_CLICKED, nullptr);
+              }
+              if (!down && !up && !minus.pending && !plus.pending) blocked = false;
+            }
+          };
+          static VolumeKeys keys;
+          if (!keys.wifi) keys.begin(id(pair_qr));
+          if (id(usr1).has_state() && id(usr2).has_state())
+            keys.update(id(usr1).state, id(usr2).state, millis());
+  # Request up to three choices from HA. The area and entity registry stay on HA.
+  - id: find_links
+    parameters:
+      role_code: string
+      scope_code: string
+      voice_anchor: string
+      start_index: string
+      request_code: string
+    then:
+      - homeassistant.action:
+          action: !lambda |-
+            auto node = App.get_name().str();
+            std::replace(node.begin(), node.end(), '-', '_');
+            return "esphome." + node + "_link_choices";
+          variables:
+            panel_mac: !lambda |-
+              char address[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+              return std::string(get_mac_address_pretty_into_buffer(address));
+            role: !lambda return role_code;
+            scope: !lambda return scope_code;
+            anchor: !lambda return voice_anchor;
+            offset: !lambda return start_index;
+            ticket: !lambda return request_code;
+          data_template:
+            choices: >-
+              {%- set found = namespace(zone=none) -%}
+              {%- if anchor -%}
+                {%- set found.zone = area_id(anchor) -%}
+              {%- else -%}
+                {%- for dev in integration_entities('esphome') | map('device_id') | select | unique -%}
+                  {%- set links = device_attr(dev, 'connections') or [] -%}
+                  {%- if ('mac', panel_mac | lower) in links or ('mac', panel_mac | upper) in links -%}
+                    {%- set found.zone = area_id(dev) -%}
+                    {%- break -%}
+                  {%- endif -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {%- set zone = found.zone -%}
+              {%- set local = area_entities(zone) if zone else [] -%}
+              {%- set related = device_entities(device_id(anchor)) if anchor and device_id(anchor) else [] -%}
+              {%- set ma = integration_entities('music_assistant') if role in ['speaker','music'] else [] -%}
+              {%- if role == 'voice' -%}
+                {#- The XIAO now exposes its own Assist entity. Only offer other satellites. -#}
+                {%- set candidates = namespace(ids=[]) -%}
+                {%- for sat in states.assist_satellite -%}
+                  {%- set links = device_attr(sat.entity_id, 'connections') or [] -%}
+                  {%- if ('mac', panel_mac | lower) not in links and ('mac', panel_mac | upper) not in links -%}
+                    {%- set candidates.ids = candidates.ids + [sat.entity_id] -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- set pool = candidates.ids -%}
+              {%- elif role == 'speaker' -%}
+                {%- set pool = states.media_player | map(attribute='entity_id') | reject('in',ma) -%}
+              {%- elif role == 'music' -%}
+                {%- set pool = states.media_player | map(attribute='entity_id') | select('in',ma) -%}
+              {%- elif role == 'mute' -%}
+                {#- An enable switch controls wake-word listening. Never report it as microphone mute. -#}
+                {%- set switches = states.switch | list -%}
+                {%- set enable = '([.]|_)(enable_voice_assistant|voice_assistant_enabled|use_wake_word|enable_wake_word)(_[0-9]+)?$' -%}
+                {%- set wake = ((switches | map(attribute='entity_id') | select('search', enable) | list)
+                    + (switches | selectattr('attributes.friendly_name','defined')
+                       | selectattr('attributes.friendly_name','search','(?i)(^| )(enable voice assistant|use wake word|enable wake word)$')
+                       | map(attribute='entity_id') | list)) | unique | list -%}
+                {%- set mutes = switches | map(attribute='entity_id') | select('search','(mute|sourdine|muet)') | reject('search','(speaker|volume|unmute|audio_output|haut_parleur)') | list -%}
+                {%- set pool = (mutes + wake) | unique | list -%}
+              {%- else -%}
+                {%- set pool = [] -%}
+              {%- endif -%}
+              {%- set pool = pool | reject('is_state','unavailable') | sort -%}
+              {%- if role == 'mute' and scope == 'check' -%}
+                {{- ticket -}}|{{ 'invalid' if anchor not in pool else 'wake' if anchor in wake else 'mute' }}
+              {%- else -%}
+                {%- set same = pool | select('in',related) | list if role in ['speaker','mute'] else [] -%}
+                {%- set items = pool if scope == 'all' else same if same else pool | select('in',local) | list -%}
+                {%- set start = offset | int(0) -%}
+                {%- set zone_name = (area_name(zone) or '') if zone else '' -%}
+                {{- ticket -}}|{{ (zone_name | slugify | replace('_',' ') | upper)[:28] }}|{{ items | count }}|{{ 1 if same and scope != 'all' else 0 }}
+                {%- for eid in items[start:start+3] -%}
+                  {%- set label = state_attr(eid,'friendly_name') or eid.split('.')[1] -%}
+                  |{{ '+' if role == 'mute' and eid in wake else '' }}{{ eid }}~{{ (label | slugify | replace('_',' ') | title)[:56] }}~{{ ((area_name(eid) or '') | slugify | replace('_',' ') | upper)[:28] }}
+                {%- endfor -%}
+              {%- endif -%}
+  - id: setup_links
+    then:
+      - lambda: |-
+          // All candidates are temporary until the final Save tap.
+          struct Setup {
+            struct Item { std::string key, name, area; bool wake{}; };
+            using Links = std::array<Item, 4>;
+            Links original, draft;
+            std::string original_mic, original_wake;
+            Item results[3];
+            enum Page { CLOSED, WAIT, PICK, REVIEW, ERROR, SAVING } page{CLOSED};
+            int role{}, offset{}, total{}, count{}, pending{-1};
+            bool all{}, automatic{}, english{}, started{}, paired{};
+            uint32_t serial{}, sent{}, online_at{};
+            std::string zone;
+            lv_obj_t *root{}, *heading{}, *sub{};
+            struct Key { lv_obj_t *box{}, *main{}, *detail{}; Setup *owner{}; int index{}; };
+            Key keys[9]{};
+
+            const char *tr(const char *en, const char *fr) const { return english ? en : fr; }
+            const char *title(int n) const {
+              switch (n) {
+                case 0: return tr("Voice satellite", "Satellite");
+                case 1: return tr("Speaker", "Haut-parleur");
+                case 2: return tr("Music Assistant", "Musique");
+                default: return tr("Mic / wake word", "Micro / eveil");
+              }
+            }
+            static const char *kind(int n) {
+              const char *types[] = {"voice","speaker","music","mute"};
+              return types[n];
+            }
+            static std::string short_id(const std::string &s) {
+              auto name = s.substr(s.find('.') + 1);
+              std::replace(name.begin(), name.end(), '_', ' ');
+              if (!name.empty() && name.front() >= 'a' && name.front() <= 'z') name.front() -= 'a' - 'A';
+              return name;
+            }
+            static bool accepts(int n, const std::string &s) {
+              const char *domains[] = {"assist_satellite.","media_player.","media_player.","switch."};
+              size_t start = s.find('.') + 1;
+              return s.starts_with(domains[n]) &&
+                     start && s.size() > start && s.size() <= 255 &&
+                     s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_", start) == std::string::npos;
+            }
+            static Links current() {
+              Links links{};
+              links[0].key = id(voice_target).state;
+              links[1].key = id(speaker_target).state;
+              links[2].key = id(music_target).state;
+              links[3].wake = !id(wake_target).state.empty();
+              links[3].key = links[3].wake ? id(wake_target).state : id(mute_target).state;
+              for (auto &item : links) item.name = short_id(item.key);
+              return links;
+            }
+            bool stale() const {
+              return original[0].key != id(voice_target).state || original[1].key != id(speaker_target).state ||
+                     original[2].key != id(music_target).state || original_mic != id(mute_target).state || original_wake != id(wake_target).state;
+            }
+            void invalidate() {
+              id(link_ticket).clear();
+              id(link_reply).clear();
+              pending = -1;
+            }
+            void close() {
+              invalidate();
+              page = CLOSED;
+              draft = original = {};
+              for (auto &item : results) item = {};
+              if (root) lv_obj_set_hidden(root, true);
+            }
+            void fetch(int at = 0) {
+              invalidate();
+              offset = at;
+              page = WAIT;
+              sent = millis();
+              id(link_ticket) = "q" + std::to_string(++serial);
+              id(find_links).execute(kind(role), all ? "all" : "room",
+                role ? draft[0].key : "", std::to_string(at), id(link_ticket));
+              draw();
+            }
+            void start() {
+              original = draft = current();
+              original_mic = id(mute_target).state;
+              original_wake = id(wake_target).state;
+              role = 0;
+              zone.clear();
+              all = false;
+              automatic = true;
+              if (!draft[0].key.empty() || !draft[1].key.empty()) {
+                page = REVIEW;
+                draw();
+              } else fetch();
+            }
+            void choose(Item item) {
+              if (role == 0 && draft[0].key != item.key) {
+                // Never leave controls pointing at the previous satellite's room.
+                if (!draft[0].key.empty()) draft = {};
+                automatic = true;
+              }
+              draft[role] = item;
+              if (automatic && role < 3) {
+                ++role;
+                all = false;
+                fetch();
+                return;
+              }
+              page = REVIEW;
+              draw();
+            }
+            bool receive(const std::string &reply) {
+              if (!reply.starts_with(id(link_ticket) + "|") || reply.size() > 1200) return false;
+              size_t pos = 0;
+              auto take = [&](char delimiter) {
+                if (pos >= reply.size()) return std::string{};
+                auto end = reply.find(delimiter, pos);
+                auto result = reply.substr(pos, end - pos);
+                pos = end == std::string::npos ? reply.size() : end + 1;
+                return result;
+              };
+              take('|');
+              zone = take('|');
+              auto number = parse_number<int>(take('|'));
+              if (!number || *number < 0 || *number > 100000 || zone.size() > 28) return false;
+              total = *number;
+              bool related = take('|') == "1";
+              count = 0;
+              while (pos < reply.size()) {
+                if (count == 3) return false;
+                auto row = take('|');
+                auto a = row.find('~'), b = row.rfind('~');
+                if (a == b || a == std::string::npos) return false;
+                Item item{row.substr(0, a), row.substr(a+1, b-a-1), row.substr(b+1)};
+                if (role == 3 && item.key.starts_with("+")) {
+                  item.wake = true;
+                  item.key.erase(0, 1);
+                }
+                if (!accepts(role, item.key) || item.name.size() > 56 || item.area.size() > 28) return false;
+                if (item.name.empty()) item.name = short_id(item.key);
+                results[count++] = item;
+              }
+              if (count != std::clamp(total-offset, 0, 3)) return false;
+              invalidate();
+              if (offset && !count) { fetch(); return true; }
+              if (automatic && !all && total == 1 && (role != 3 ||
+                  (related && (results[0].wake || results[0].key.find("mic") != std::string::npos))))
+                choose(results[0]);
+              else if (automatic && !all && total == 0 && role >= 2)
+                choose({});
+              else {
+                page = PICK;
+                draw();
+              }
+              return true;
+            }
+            void save() {
+              for (size_t i = 0; i < draft.size(); ++i)
+                if ((i < 2 || !draft[i].key.empty()) && !accepts(i, draft[i].key)) return;
+              bool different = original[3].wake != draft[3].wake || (!original_mic.empty() && !original_wake.empty());
+              for (size_t i = 0; i < draft.size(); ++i) different |= original[i].key != draft[i].key;
+              if (!different) { close(); return; }
+              page = SAVING;
+              draw();
+              auto set = [](auto *field, const std::string &s) {
+                if (field->state != s) field->make_call().set_value(s).perform();
+              };
+              id(listening_pending).clear();
+              id(listening_error) = false;
+              set(id(voice_target), draft[0].key);
+              set(id(speaker_target), draft[1].key);
+              set(id(music_target), draft[2].key);
+              set(id(mute_target), draft[3].wake ? "" : draft[3].key);
+              set(id(wake_target), draft[3].wake ? draft[3].key : "");
+              id(apply_room).press();
+            }
+            void tap(int key) {
+              if (key == 7) { close(); return; }
+              if (page == ERROR && key == 8) fetch();
+              else if (page == REVIEW) {
+                if (key == 8) save();
+                else if (key >= 0 && size_t(key) < draft.size()) {
+                  role = key;
+                  automatic = all = false;
+                  fetch();
+                }
+              } else if (page == PICK) {
+                if (key >= 0 && key < count) choose(results[key]);
+                else if (key == 3 && offset > 0) fetch(offset-3);
+                else if (key == 4 && offset+count < total) fetch(offset+3);
+                else if (key == 5) { all = !all; fetch(); }
+                else if (key == 8 && role >= 2) choose({});
+                else if (key == 8) fetch();
+              }
+            }
+            void tick() {
+              bool online = id(radio).is_connected() && api::global_api_server->is_connected_with_state_subscription();
+              bool open = id(link_open);
+              id(link_open) = false;
+              if (!online) {
+                if (page != CLOSED) close();
+                paired = false;
+                return;
+              }
+              if (!paired) { paired = true; online_at = millis(); }
+              if (page != CLOSED && page != SAVING && stale()) { close(); return; }
+              if (page == CLOSED && (open || (!started && millis()-online_at >= 1800))) {
+                started = true;
+                if (open || id(voice_target).state.empty() || id(speaker_target).state.empty()) start();
+              }
+              if (page == WAIT) {
+                if (!id(link_reply).empty()) {
+                  auto response = std::move(id(link_reply));
+                  if (!receive(response)) { invalidate(); page = ERROR; draw(); }
+                } else if (millis()-sent >= 9000) { invalidate(); page = ERROR; draw(); }
+              }
+              if (pending >= 0) { int key = pending; pending = -1; tap(key); }
+              bool en = id(ui_language).current_option() == "English";
+              if (en != english) { english = en; if (page != CLOSED) draw(); }
+            }
+            static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, unsigned color) {
+              auto *l = lv_label_create(parent);
+              lv_obj_set_style_text_font(l, font, 0);
+              lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+              lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+              lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+              lv_obj_set_clickable(l, false);
+              lv_label_set_text(l, "");
+              return l;
+            }
+            static void text(lv_obj_t *l, int width, int y, const std::string &s) {
+              lv_obj_set_width(l, width);
+              lv_label_set_text(l, s.c_str());
+              lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+            }
+            static lv_obj_t *tile(lv_obj_t *parent, int x, int y, int w, int h) {
+              auto *box = lv_obj_create(parent);
+              lv_obj_remove_style_all(box);
+              lv_obj_set_size(box, w, h);
+              lv_obj_set_pos(box, x, y);
+              lv_obj_set_scrollable(box, false);
+              lv_obj_set_clickable(box, true);
+              return box;
+            }
+            void begin() {
+              auto *screen = lv_screen_active();
+              auto *wifi = lv_obj_get_parent(id(pair_qr));
+              auto *access = tile(screen, 0, 0, 172, 36);
+              lv_obj_move_to_index(access, lv_obj_get_index(wifi));
+              lv_obj_add_event_cb(access, [](lv_event_t *) { id(link_open) = true; }, LV_EVENT_CLICKED, nullptr);
+              auto *settings = label(access, &lv_font_montserrat_16, 0x80ffff);
+              lv_label_set_text(settings, LV_SYMBOL_SETTINGS);
+              lv_obj_align(settings, LV_ALIGN_RIGHT_MID, -5, 0);
+              root = tile(screen, 0, 0, 172, 320);
+              lv_obj_move_to_index(root, lv_obj_get_index(wifi));
+              lv_obj_set_style_bg_color(root, lv_color_hex(0x071324), 0);
+              lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+              heading = label(root, &lv_font_montserrat_16, 0xffffff);
+              sub = label(root, &lv_font_unscii_8, 0x80ffff);
+              for (int i = 0; i < 9; ++i) {
+                Key &k = keys[i];
+                k.owner = this;
+                k.index = i;
+                k.box = tile(root, 0, 0, 1, 1);
+                lv_obj_set_style_radius(k.box, 10, 0);
+                lv_obj_set_style_bg_opa(k.box, LV_OPA_COVER, 0);
+                lv_obj_set_style_bg_color(k.box, lv_color_hex(0x286984), LV_STATE_PRESSED);
+                k.main = label(k.box, &lv_font_montserrat_16, 0xffffff);
+                k.detail = label(k.box, &lv_font_unscii_8, 0x80ffff);
+                lv_obj_add_event_cb(k.box, [](lv_event_t *e) {
+                  auto *key = static_cast<Key *>(lv_event_get_user_data(e));
+                  if (key->owner->pending < 0) key->owner->pending = key->index;
+                }, LV_EVENT_CLICKED, &k);
+              }
+              lv_obj_set_hidden(root, true);
+            }
+            void row(int i, int x, int y, int w, int h, const std::string &s,
+                     const std::string &detail = "", unsigned color = 0x142b43, bool active = true) {
+              auto &k = keys[i];
+              lv_obj_set_pos(k.box, x, y);
+              lv_obj_set_size(k.box, w, h);
+              lv_obj_set_style_bg_color(k.box, lv_color_hex(color), 0);
+              lv_obj_set_hidden(k.box, false);
+              lv_obj_set_clickable(k.box, active);
+              text(k.main, w-10, (h-(detail.empty() ? 20 : 32))/2, s);
+              text(k.detail, w-10, (h-32)/2 + 22, detail);
+              lv_obj_set_hidden(k.detail, detail.empty());
+            }
+            void draw() {
+              lv_obj_set_hidden(root, false);
+              for (auto &k : keys) lv_obj_set_hidden(k.box, true);
+              bool review = page == REVIEW;
+              text(heading, 158, 8, review ? tr("Review links","Mes appareils") : title(role));
+              text(sub, 156, 33, review ? tr("TAP TO CHANGE","TOUCHER POUR EDITER") :
+                   all ? tr("ALL ROOMS","TOUTES LES PIECES") :
+                   zone.empty() ? tr("DEVICE SETUP","CONFIGURATION") : zone);
+              if (page != SAVING) row(7, 6, 269, 76, 43, tr("Cancel","Annuler"));
+              if (review) {
+                bool ready = true;
+                for (size_t i = 0; i < draft.size(); ++i) {
+                  bool empty = draft[i].key.empty();
+                  bool invalid = (!empty || i < 2) && !accepts(i, draft[i].key);
+                  ready &= !invalid;
+                  row(i, 6, 48+i*54, 160, 50, empty ? (invalid ? tr("Choose","Choisir") : tr("None","Aucun")) :
+                      draft[i].name, i == 3 && !empty ? (draft[i].wake ? tr("Wake word","Mot d'eveil") :
+                      tr("Mic mute","Micro muet")) : title(i), invalid ? 0x623527 : empty ? 0x102036 : 0x143a4a);
+                }
+                if (ready) row(8, 87, 269, 79, 43, tr("Save","Valider"), "", 0x146754);
+              } else if (page == PICK) {
+                for (int i = 0; i < count; ++i) {
+                  const auto &item = results[i];
+                  auto info = item.area;
+                  for (int other = 0; other < count; ++other)
+                    if (other != i && item.area == results[other].area && item.name == results[other].name)
+                      info = item.key;
+                  if (info.empty()) info = tr("NO ROOM", "SANS PIECE");
+                  if (role == 3) info = std::string(item.wake ? tr("WAKE","EVEIL") : tr("MUTE","MUET")) + " / " + info;
+                  row(i, 6, 49+i*44, 160, 41, item.name, info, item.key == draft[role].key ? 0x146754 : 0x142b43);
+                }
+                if (!count) row(6, 6, 74, 160, 76, tr("No matches","Aucun resultat"),
+                    all ? tr("REFRESH OR CANCEL","REVOIR OU ANNULER") : tr("TRY ALL ROOMS","AUTRES PIECES"), 0x071324, false);
+                if (offset) row(3, 6, 182, 76, 38, LV_SYMBOL_LEFT);
+                if (offset+count < total) row(4, 89, 182, 77, 38, LV_SYMBOL_RIGHT);
+                row(5, 6, 225, 160, 39, all ? tr("This room","Cette piece") :
+                    tr("All rooms","Toutes les pieces"), "", 0x16415a);
+                row(8, 87, 269, 79, 43, role >= 2 ? tr("None","Aucun") : tr("Refresh","Revoir"));
+              } else if (page == ERROR) {
+                row(0, 6, 57, 160, 59, tr("No reply","Sans reponse"), "HOME ASSISTANT", 0x533722, false);
+                row(1, 6, 123, 160, 57, "ESPHome", tr("PANEL SETTINGS","OPTIONS DU PANNEAU"), 0x142b43, false);
+                row(2, 6, 187, 160, 57, tr("Allow actions","Activer actions"),
+                    tr("THEN RETRY","PUIS REESSAYER"), 0x142b43, false);
+                row(8, 87, 269, 79, 43, tr("Retry","Revoir"), "", 0x146754);
+              } else {
+                row(0, 6, 108, 160, 85, page == WAIT ? tr("Searching...","Recherche...") :
+                    tr("Restarting...","Redemarrage..."), "HOME ASSISTANT", 0x143a4a, false);
+              }
+            }
+          };
+          static Setup setup;
+          if (!setup.root) setup.begin();
+          setup.tick();
+  # The API reports suggested areas to HA, but HA owns the assigned area.
+  # Keep the area callback for compatibility. The main header follows tap-to-speak.
+  - id: request_area
+    then:
+      - homeassistant.action:
+          action: !lambda |-
+            auto node = App.get_name().str();
+            std::replace(node.begin(), node.end(), '-', '_');
+            return "esphome." + node + "_sync_area";
+          variables:
+            panel_mac: !lambda |-
+              char address[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+              return std::string(get_mac_address_pretty_into_buffer(address));
+            preferred_hint: !lambda return std::string(${decora_preferred_name | default("") | tojson});
+          data_template:
+            assistant_label: >-
+              {%- set result = namespace(name='Assist') -%}
+              {%- for dev in integration_entities('esphome') | map('device_id') | select | unique -%}
+                {%- set links = device_attr(dev, 'connections') or [] -%}
+                {%- if ('mac', panel_mac | lower) in links or ('mac', panel_mac | upper) in links -%}
+                  {%- for eid in device_entities(dev) | select('match', '^select[.]') | reject('search', '_2$') | sort -%}
+                    {%- set opts = state_attr(eid, 'options') or [] -%}
+                    {%- if opts and opts[0] == 'preferred' and states(eid) in opts -%}
+                      {%- set names = opts[1:] -%}
+                      {%- if states(eid) != 'preferred' -%}
+                        {%- set result.name = states(eid) -%}
+                      {%- elif names | length == 1 -%}
+                        {%- set result.name = names[0] -%}
+                      {%- else -%}
+                        {#- HA sorts the choices alphabetically. Only trust a known preferred name. -#}
+                        {%- set preferred = states('sensor.decora_preferred_assistant') -%}
+                        {%- if preferred in names and preferred not in ['unknown','unavailable'] -%}
+                          {%- set result.name = preferred -%}
+                        {%- elif preferred in ['unknown','unavailable'] and preferred_hint | default('') in names -%}
+                          {%- set result.name = preferred_hint -%}
+                        {%- endif -%}
+                      {%- endif -%}
+                      {%- break -%}
+                    {%- endif -%}
+                  {%- endfor -%}
+                  {%- break -%}
+                {%- endif -%}
+              {%- endfor -%}
+              name:{{ (result.name | regex_replace('[\\x00-\\x1f\\x7f]', ' ') | trim)[:32] or 'Assist' }}
+            area_label: >-
+              {%- set result = namespace(name='') -%}
+              {%- for dev in integration_entities('esphome') | map('device_id') | select | unique -%}
+                {%- set links = device_attr(dev, 'connections') or [] -%}
+                {%- if ('mac', panel_mac | lower) in links or ('mac', panel_mac | upper) in links -%}
+                  {%- set result.name = area_name(dev) or '' -%}
+                  {%- break -%}
+                {%- endif -%}
+              {%- endfor -%}
+              area:{{ (result.name | slugify | replace('_', ' ') | upper)[:17] }}
+  # Run once before HA connects, then refresh the display from local state.
+  # Playback and voice subscriptions live for one boot. Refresh the area and primary assistant name together.
+  - id: refresh_room
+    then:
+      - lambda: |-
+          struct RoomLink {
+            std::string satellite, speaker, player, mic, wake;
+            std::string voice, audio, music, muted, title, artist, level, music_level;
+            lv_obj_t *notice{};
+            bool dirty{true}, linked{}, was_english{}, talking{};
+            uint32_t last_draw{}, last_area_request{};
+            bool area_requested{};
+            std::string shown_assistant;
+
+            static bool valid(const std::string &s, const char *domain) {
+              size_t n = strlen(domain);
+              return s.size() > n && s.size() <= 255 && s.compare(0, n, domain) == 0 &&
+                     s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_", n) == std::string::npos;
+            }
+            bool changed() const {
+              return satellite != id(voice_target).state || speaker != id(speaker_target).state ||
+                     player != id(music_target).state || mic != id(mute_target).state || wake != id(wake_target).state;
+            }
+            bool connected() const {
+              return id(radio).is_connected() && api::global_api_server->is_connected_with_state_subscription();
+            }
+            static bool available(const std::string &s) {
+              return !s.empty() && s != "unavailable" && s != "unknown";
+            }
+            void watch(const std::string &target, const char *attr, std::string &dest) {
+              // The API owns this callback. Targets and cached values live in a static RoomLink.
+              api::global_api_server->subscribe_home_assistant_state(
+                target, attr ? optional<std::string>(attr) : optional<std::string>{},
+                std::function<void(StringRef)>([this, &dest](StringRef value) {
+                  dest = value == "None" ? "" : std::string(value.c_str(), value.size());
+                  if (&dest == &picture || &dest == &speaker_picture ||
+                      &dest == &local_picture || &dest == &speaker_local_picture) {
+                    if (dest.size() > 2048) dest.clear();  // Never fetch a truncated URL.
+                  } else if (dest.size() > 384) {
+                    size_t end = 384;
+                    while (end && (dest[end] & 0xc0) == 0x80) --end;
+                    dest.resize(end);
+                  }
+                  dirty = true;
+                }));
+            }
+            bool valid_room() const {
+              return valid(satellite, "assist_satellite.") && valid(speaker, "media_player.") &&
+                     (player.empty() || valid(player, "media_player.")) &&
+                     (mic.empty() || valid(mic, "switch.")) &&
+                     (wake.empty() || (mic.empty() && valid(wake, "switch.")));
+            }
+            void begin() {
+              // Template text skips publishing blank restored values on startup.
+              for (auto *field : {id(voice_target), id(speaker_target), id(music_target),
+                                  id(mute_target), id(wake_target)}) {
+                if (field->state.empty()) field->publish_state("");
+              }
+              satellite = id(voice_target).state;
+              speaker = id(speaker_target).state;
+              player = id(music_target).state;
+              mic = id(mute_target).state;
+              wake = id(wake_target).state;
+              id(listening_target).publish_state(wake.empty() ? mic : wake);
+              // Leave the Wi-Fi screen above this message, even during setup.
+              notice = lv_label_create(lv_screen_active());
+              lv_obj_move_to_index(notice, lv_obj_get_index(lv_obj_get_parent(id(pair_qr))));
+              lv_obj_set_size(notice, 172, 174);
+              lv_obj_align(notice, LV_ALIGN_TOP_MID, 0, 146);
+              lv_obj_set_style_pad_top(notice, 22, 0);
+              lv_obj_set_style_text_align(notice, LV_TEXT_ALIGN_CENTER, 0);
+              lv_obj_set_style_text_font(notice, &lv_font_montserrat_16, 0);
+              lv_obj_set_style_text_color(notice, lv_color_white(), 0);
+              lv_obj_set_style_bg_color(notice, lv_color_hex(0x071324), 0);
+              lv_obj_set_style_bg_opa(notice, LV_OPA_COVER, 0);
+              lv_obj_set_clickable(notice, true);
+              lv_obj_set_hidden(notice, true);
+              if (!valid_room()) return;
+              watch(satellite, nullptr, voice);
+              watch(speaker, nullptr, audio);
+              watch(speaker, "volume_level", level);
+              if (player != speaker) {
+                watch(speaker, "media_title", speaker_title);
+                watch(speaker, "media_artist", speaker_artist);
+                watch(speaker, "entity_picture", speaker_picture);
+                watch(speaker, "entity_picture_local", speaker_local_picture);
+              }
+              if (!mic.empty()) watch(mic, nullptr, muted);
+              if (!wake.empty()) watch(wake, nullptr, id(wake_state));
+              if (!player.empty()) {
+                if (player != speaker) watch(player, nullptr, music);
+                watch(player, "media_title", title);
+                watch(player, "media_artist", artist);
+                if (player != speaker) watch(player, "volume_level", music_level);
+                watch(player, "entity_picture", picture);
+                watch(player, "entity_picture_local", local_picture);
+              }
+            }
+            static int percent(const std::string &v) {
+              auto f = parse_number<float>(v);
+              return f && *f >= 0 && *f <= 1 ? int(*f * 100 + 0.5f) : -1;
+            }
+            struct VolumeSteps {
+              int reported{-1}, requested{-1};
+              uint32_t sent{};
+              int step(int level, bool up) {
+                if (level < 0) { requested = -1; return -1; }
+                const uint32_t now = millis();
+                // A held key can repeat before HA acknowledges the previous step.
+                // Rebase on an outside adjustment or after a pause between presses.
+                const bool catching_up = (reported <= level && level <= requested) ||
+                                         (reported >= level && level >= requested);
+                if (requested < 0 || now - sent >= 1000 || !catching_up) requested = level;
+                reported = level;
+                const int next = std::clamp(requested + (up ? 2 : -2), 0, 100);
+                if (next == requested) return -1;
+                sent = now;
+                return requested = next;
+              }
+            } speaker_steps, music_steps;
+            bool english() const { return id(ui_language).current_option() == "English"; }
+            const char *status() const {
+              if (!id(listening_pending).empty()) return "Checking listening control";
+              if (id(listening_error)) return "Check voice listening control";
+              if (changed()) return "Apply device links";
+              if (satellite.empty()) return "Enter voice satellite";
+              if (speaker.empty()) return "Enter satellite speaker";
+              if (!mic.empty() && !wake.empty()) return "Choose one listening control";
+              if (!valid_room()) return "Check entity IDs";
+              if (!available(voice)) return "Check voice satellite";
+              if (!available(audio)) return "Check satellite speaker";
+              if (!player.empty() && !available(music)) return "Check Music Assistant player";
+              if (!mic.empty() && muted != "on" && muted != "off") return "Check voice listening control";
+              if (!wake.empty() && id(wake_state) != "on" && id(wake_state) != "off") return "Check voice listening control";
+              return "Linked";
+            }
+            // The current Music Assistant cover only. A new URL cancels the old request.
+            std::string picture, speaker_picture, speaker_artist, speaker_title;
+            std::string local_picture, speaker_local_picture;
+            enum Route { HTTPS_HA, LOCAL_HA, DIRECT, ROUTES };
+            std::string covers[ROUTES];
+            unsigned preferred{DIRECT}, route{}, tried{};
+            uint32_t cover_changed{}, cover_wait{};
+            bool cover_pending{}, retried{};
+            static const char *route_name(unsigned n) {
+              return n == HTTPS_HA ? "HA HTTPS" : n == LOCAL_HA ? "HA local" : "player";
+            }
+            static bool usable(const std::string &url) {
+              return !url.empty() && url.size() <= 2048 && url.find_first_of(" \r\n\t") == std::string::npos;
+            }
+            static std::string direct_url(std::string url) {
+              if (!usable(url) || !(url.starts_with("https://") || url.starts_with("http://"))) return {};
+              // Only adjust the unsigned Music Assistant image proxy, never signed links.
+              auto path = url.find('/', url.find("://") + 3);
+              if (path != std::string::npos && url.compare(path, 12, "/imageproxy/") == 0 &&
+                  url.ends_with("?size=512&fmt=jpg") && url.find('?') == url.rfind("?size="))
+                url.replace(url.find('?') + 6, 3, "160");
+              return url;
+            }
+            static std::string proxy_url(const std::string &origin, const std::string &path) {
+              if (origin.empty() || !usable(path) || !path.starts_with("/api/media_player_proxy/") ||
+                  origin.size() + path.size() > 2048) return {};
+              return origin + path;
+            }
+            void choose_source() {
+              // MA often mirrors the same stream on its output speaker.
+              // Prefer the linked MA player when both report playback.
+              const bool ma_live = music == "playing" || music == "buffering";
+              const bool speaker_live = audio == "playing" || audio == "buffering";
+              bool direct = player.empty() || (player != speaker && !ma_live &&
+                            (speaker_live || (audio == "paused" && (music != "paused" || id(direct_playback)))));
+              if (direct != id(direct_playback)) {
+                id(direct_playback) = direct;
+                dirty = true;
+              }
+            }
+            void update_cover(bool online) {
+              const bool direct = id(direct_playback);
+              const auto &state = direct ? audio : music;
+              const auto &path = direct ? speaker_picture : picture;
+              const auto &local = direct ? speaker_local_picture : local_picture;
+              const bool active = online && !changed() && (state == "playing" || state == "paused" || state == "buffering");
+              if (dirty || !active || (covers[LOCAL_HA].empty() && !id(art_origin).empty() &&
+                  (local.starts_with("/api/") || path.starts_with("/api/")))) {
+                const auto &proxy = local.starts_with("/api/media_player_proxy/") ? local : path;
+                const auto &base = id(art_https);
+                std::string next[ROUTES];
+                if (active) {
+                  if (base.starts_with("https://") && base.find_first_not_of(
+                      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:", 8) == std::string::npos)
+                    next[HTTPS_HA] = proxy_url(base, proxy);
+                  next[LOCAL_HA] = proxy_url(id(art_origin), proxy);
+                  next[DIRECT] = direct_url(path);
+                }
+                if (!std::equal(next, next + ROUTES, covers)) {
+                  lv_obj_set_hidden(id(cover_image), true);
+                  id(art_request).clear();
+                  id(album_art).release();
+                  id(art_result) = 0;
+                  cover_pending = false;
+                  for (unsigned i = 0; i < ROUTES; ++i) {
+                    covers[i] = std::move(next[i]);
+                    if (!covers[i].empty()) cover_pending = true;
+                  }
+                  tried = 0;
+                  retried = false;
+                  cover_changed = millis();
+                  cover_wait = 350;
+                }
+              }
+              // Polling the worker never waits for a connection or a response.
+              if (id(art_result) > 0) {
+                id(art_result) = 0;
+                preferred = route;
+                ESP_LOGI("decora.art", "Cover ready via %s", route_name(route));
+              } else if (id(art_result) < 0) {
+                id(art_result) = 0;
+                ESP_LOGW("decora.art", "Cover failed via %s", route_name(route));
+                cover_pending = true;
+                cover_changed = millis();
+                cover_wait = 200;
+              }
+              if (!cover_pending || millis() - cover_changed < cover_wait ||
+                  !lv_obj_is_visible(lv_obj_get_parent(id(cover_image)))) return;
+              cover_pending = false;
+              for (unsigned i = 0; i < ROUTES; ++i) {
+                const unsigned candidate = (preferred + i) % ROUTES;
+                if (covers[candidate].empty() || (tried & (1u << candidate))) continue;
+                route = candidate;
+                tried |= 1u << route;
+                ESP_LOGI("decora.art", "Requesting cover via %s", route_name(route));
+                id(art_request) = covers[route];
+                return;
+              }
+              if (!retried) {
+                retried = cover_pending = true;
+                tried = 0;
+                cover_changed = millis();
+                cover_wait = 10000;
+              } else {
+                ESP_LOGW("decora.art", "No reachable cover, keeping vinyl");
+              }
+            }
+            void refresh() {
+              bool online = connected();
+              if (!id(listening_pending).empty() && (!online || millis() - id(listening_since) >= 9000)) {
+                id(listening_pending).clear();
+                id(listening_error) = true;
+              }
+              if (!online) {
+                area_requested = false;
+                id(panel_area).clear();
+                id(pipeline_name) = "Assist";
+                voice.clear(); audio.clear(); music.clear(); title.clear(); artist.clear();
+                muted.clear(); id(wake_state).clear(); level.clear(); music_level.clear();
+                speaker_steps = {};
+                music_steps = {};
+                picture.clear(); speaker_picture.clear(); speaker_title.clear(); speaker_artist.clear();
+                local_picture.clear(); speaker_local_picture.clear();
+                dirty = true;
+              }
+              if (online) {
+                linked = true;
+                // Wait for an actual HA state. Don't keep calling if actions are denied.
+                if (!voice.empty() && !changed() && (!area_requested ||
+                    (!id(panel_area).empty() && millis() - last_area_request >= 60000))) {
+                  last_area_request = millis();
+                  area_requested = true;
+                  id(request_area).execute();
+                }
+                if (shown_assistant != id(pipeline_name)) {
+                  shown_assistant = id(pipeline_name);
+                  dirty = true;
+                }
+                if (player == speaker) music = audio;
+                const char *state = status();
+                if (id(room_status).state != state) id(room_status).publish_state(state);
+              }
+              // Mute switches turn ON to silence a mic. Wake-word switches turn OFF to stop listening.
+              const auto &input = wake.empty() ? muted : id(wake_state);
+              id(mic_state) = !online || changed() || (input != "on" && input != "off") ? -1 :
+                              int(input == (wake.empty() ? "on" : "off"));
+              if ((!online || changed()) && !id(talk_phase).empty()) {
+                id(talk_phase).clear();
+                id(talk_output).clear();
+                id(panel_assist).request_stop();
+              }
+              const bool local_session = !id(talk_phase).empty();
+              if (talking != local_session) {
+                talking = local_session;
+                dirty = true;
+              }
+              choose_source();
+              const bool direct = id(direct_playback);
+              const auto &state = direct ? audio : music;
+              const bool linked_players = online && !changed();
+              id(record_playing) = linked_players && state == "playing";
+              // The output speaker can still be playing while MA buffers.
+              id(playback_active) = linked_players && (audio == "playing" || music == "playing");
+              update_cover(online);
+              if (was_english != english()) { was_english = english(); dirty = true; }
+              const char *msg = !online ?
+                (linked && id(radio).is_connected() ? (english() ? "Home Assistant\noffline" : "Home Assistant\nhors ligne") : "") :
+                changed() ? (english() ? "Apply device links\nin Home Assistant" : "Valider les liens\ndans Home Assistant") :
+                !valid_room() ? (english() ? "Connected\n\nTap the top\nto link devices" : "Connecte\n\nToucher en haut\npour configurer") :
+                voice.empty() ? (english() ? "Check satellite\nin Home Assistant" : "Verifier satellite\ndans Home Assistant") : "";
+              if (*msg) {
+                if (strcmp(lv_label_get_text(notice), msg)) lv_label_set_text(notice, msg);
+                lv_obj_set_hidden(notice, false);
+                dirty = true;
+                return;
+              }
+              lv_obj_set_hidden(notice, true);
+              if (!online || (!dirty && millis() - last_draw < 20000)) return;
+              last_draw = millis();
+              dirty = false;
+              decora::panel.sync(talking ? "processing" : voice, state, direct ? speaker_title : title, direct ? speaker_artist : artist, muted,
+                                 shown_assistant,
+                                 percent(level), percent(direct || player == speaker ? level : music_level));
+            }
+            void send(StringRef cmd) {
+              if (!connected() || changed() || !valid_room() || voice.empty()) return;
+              api::CustomAPIDevice ha;
+              auto invoke = [&](const char *action, const std::string &target) {
+                ha.call_homeassistant_service(action, {{"entity_id", target}});
+              };
+              auto adjust_volume = [&](const std::string &target, bool up) {
+                auto &steps = target == speaker ? speaker_steps : music_steps;
+                const int next = steps.step(percent(target == speaker ? level : music_level), up);
+                if (next < 0) return;
+                char value[8];
+                snprintf(value, sizeof(value), "%d.%02d", next / 100, next % 100);
+                ESP_LOGD("decora.volume", "Setting %s to %d%%", target.c_str(), next);
+                ha.call_homeassistant_service("media_player.volume_set",
+                  {{"entity_id", target}, {"volume_level", value}});
+              };
+              if (cmd == "assist") {
+                ESP_LOGD("decora.voice", "Local Assist tapped");
+                if (!id(talk_phase).empty() || id(panel_assist).is_running()) return;
+                if (voice == "listening" || voice == "processing" || voice == "responding") return;
+                if (!id(panel_assist).get_api_connection()) {
+                  ESP_LOGW("decora.voice", "Home Assistant voice pipeline is not connected");
+                  id(talk_phase) = "error";
+                  return;
+                }
+                id(pending_reply) = -1;
+                id(request_area).execute();
+                id(talk_output) = speaker;
+                id(talk_phase) = "starting";
+                id(panel_assist).request_start(false, true);
+              } else if (cmd == "wake") {
+                if (!wake.empty() && (id(wake_state) == "on" || id(wake_state) == "off")) invoke("switch.toggle", wake);
+              } else if (cmd == "mute") {
+                if (!mic.empty() && (muted == "on" || muted == "off")) invoke("switch.toggle", mic);
+              } else if (cmd == "volume_up" || cmd == "volume_down") {
+                if (available(audio)) adjust_volume(speaker, cmd == "volume_up");
+              } else {
+                const auto &target = id(direct_playback) ? speaker : player;
+                if (target.empty() || !available(id(direct_playback) ? audio : music)) return;
+                if (cmd == "music_up" || cmd == "music_down") adjust_volume(target, cmd == "music_up");
+                else if (cmd == "previous") invoke("media_player.media_previous_track", target);
+                else if (cmd == "next") invoke("media_player.media_next_track", target);
+                else if (cmd == "play_pause") invoke("media_player.media_play_pause", target);
+              }
+            }
+          };
+          static RoomLink room;
+          if (!room.notice) {
+            room.begin();
+            id(command).add_on_event_callback([](StringRef cmd) { room.send(cmd); });
+          }
+          room.refresh();

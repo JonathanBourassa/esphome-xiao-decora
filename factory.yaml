@@ -1,3 +1,4 @@
+# First install. For a full replacement on a paired panel, open update.html.
 substitutions:
   name: xiao-decora
   friendly_name: XIAO Decora
@@ -6,39 +7,6 @@ esphome:
   name: ${name}
   friendly_name: ${friendly_name}
   name_add_mac_suffix: true
-  min_version: 2026.12.2
-  project:
-    name: jonathanbourassa.xiao_decora
-    version: "0.2.0"
-  on_boot:
-    priority: 350
-    then:
-      - lambda: |-
-          ESP_LOGI("decora", "Starting panel");
-          decora::panel.begin(id(stage), id(command), id(pair_qr));
-          ESP_LOGI("decora", "Panel ready");
-      - delay: 65s
-      - lambda: |-
-          ESP_LOGI("decora", "Running for 65s, minimum loop stack free: %u bytes",
-                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-esp32:
-  board: seeed_xiao_esp32s3
-  flash_size: 16MB
-  framework:
-    type: esp-idf
-    advanced:
-      loop_task_stack_size: 32768
-logger:
-psram:
-  mode: octal
-  speed: 80MHz
-
-external_components:
-  - source: github://JonathanBourassa/esphome-xiao-decora@7fa89734825ceb368c2a10203b10b979fb11da71
-    components: [axs5106l, decora_ui]
-decora_ui:
-  radio_id: radio
-  manage_ota: true
 
 dashboard_import:
   package_import_url: github://JonathanBourassa/esphome-xiao-decora/factory.yaml@main
@@ -62,161 +30,16 @@ ota:
     # Enables runtime auth. decora_ui sets a random password before Wi-Fi starts.
     password: ""
 api:
-  # Pair with Home Assistant first. Builder can then insert this device's key.
+  # After pairing, save the existing key via Encryption > Use secret in Builder.
+  # Keep Builder's device-specific secret name. The package supplies API actions.
   encryption:
   reboot_timeout: 0s
-  actions:
-    - action: sync
-      variables:
-        satellite: string
-        playback: string
-        title: string
-        artist: string
-        microphone: string
-        room: string
-        speaker_volume: int
-        music_volume: int
-      then:
-        - lambda: |-
-            decora::panel.sync(satellite, playback, title, artist, microphone,
-                               room, speaker_volume, music_volume);
-select:
-  - platform: template
-    id: ui_language
-    name: Language
-    icon: mdi:translate
-    entity_category: config
-    # The saved value is an index. Keep this order when adding languages.
-    options: ["Français", "English"]
-    initial_option: "Français"
-    optimistic: true
-    restore_value: true
-    on_value:
-      - lambda: decora::panel.set_language(i);
-event:
-  - platform: template
-    name: Command
-    id: command
-    event_types:
-      - assist
-      - mute
-      - volume_up
-      - volume_down
-      - music_up
-      - music_down
-      - previous
-      - play_pause
-      - next
 
-spi:
-  clk_pin: GPIO7
-  mosi_pin: GPIO9
-i2c:
-  sda: GPIO5
-  scl: GPIO6
-  frequency: 100kHz
-  scan: false
-output:
-  - platform: ledc
-    id: lcd_pwm
-    pin: GPIO12
-light:
-  - platform: monochromatic
-    output: lcd_pwm
-    name: Backlight
-    restore_mode: ALWAYS_ON
-    default_transition_length: 150ms
-switch:
-  - platform: gpio
-    id: sd_cs
-    pin: GPIO43
-    restore_mode: ALWAYS_ON
-
-display:
-  - platform: mipi_spi
-    id: lcd
-    model: ST7789V
-    dimensions: {width: 172, height: 320, offset_width: 34}
-    color_order: bgr
-    transform: {mirror_x: true, mirror_y: false, swap_xy: false}
-    invert_colors: false
-    # JD9853A needs to be awake before mipi_spi writes COLMOD (RGB565).
-    # ESPHome appends the pixel format and display-on commands automatically.
-    init_sequence:
-      - delay 120ms
-      - [0x11]              # Sleep out
-      - delay 120ms
-      - [0x13]              # Normal mode
-      - [0xB0, 0x00, 0xE0]  # RAMCTRL as used by Seeed's 1.47-inch driver
-    pixel_mode: 16bit
-    data_rate: 20MHz
-    cs_pin: GPIO3
-    dc_pin: GPIO4
-    reset_pin: GPIO13
-    update_interval: never
-    auto_clear_enabled: false
-touchscreen:
-  - platform: axs5106l
-    id: touch
-    display: lcd
-    # USB at the top: the AXS5106L reports X from right to left.
-    transform:
-      mirror_x: true
-lvgl:
-  displays: [lcd]
-  touchscreens: [touch]
-  buffer_size: 25%
-  bg_color: 0x071324
-  widgets:
-    - obj:
-        id: stage
-        align: CENTER
-        y: -64
-        width: 110
-        height: 110
-        pad_all: 0
-        border_width: 0
-        bg_opa: TRANSP
-        scrollable: false
-    - qrcode:
-        id: pair_qr
-        size: 124
-        align: CENTER
-        hidden: true
-        text: "Decora-Setup"
-    # These fonts are also used by panel.h.
-    - label: {hidden: true, text: "", text_font: unscii_8}
-    - label: {hidden: true, text: "", text_font: montserrat_16}
-    - label: {hidden: true, text: "", text_font: montserrat_20}
-    - label: {hidden: true, text: "", text_font: montserrat_24}
-interval:
-  - interval: 1s
-    then:
-      - lambda: |-
-          decora::panel.tick(id(radio).is_connected(), id(radio).is_ap_active());
-
-button:
-  - platform: restart
-    id: restart_panel
-    internal: true
-binary_sensor:
-  - platform: gpio
-    id: usr1
-    pin: {number: GPIO11, inverted: true, mode: INPUT_PULLUP}
-    filters: [delayed_on: 40ms]
-    on_press:
-      - script.execute: reset_guard
-    on_release:
-      - script.stop: reset_guard
-  - platform: gpio
-    id: usr2
-    pin: {number: GPIO42, inverted: true, mode: INPUT_PULLUP}
-    filters: [delayed_on: 40ms]
-    on_press:
-      - lambda: decora::panel.toggle_setup();
-script:
-  - id: reset_guard
-    mode: restart
-    then:
-      - delay: 3s
-      - button.press: restart_panel
+# === DECORA UPDATE START ===
+# Builder fetches the shared firmware when you validate or install.
+packages:
+  decora:
+    url: https://github.com/JonathanBourassa/esphome-xiao-decora
+    ref: main
+    files: [firmware.yaml]
+    refresh: always

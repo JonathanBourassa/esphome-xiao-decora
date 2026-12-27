@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Playback labels
+
+The record labels identify the active player. They use artwork adapted from the [Music Assistant favicon](https://github.com/music-assistant/music-assistant.io/blob/main/public/favicon.svg) and the [Home Assistant logo](https://github.com/home-assistant/assets/tree/master/logo). The marks belong to their respective owners.
+
 ## Seeed Studio · Seeed_GFX2
 
 The Decora ESPHome touch adapter and display configuration use the hardware

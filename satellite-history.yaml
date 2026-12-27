@@ -1,0 +1,43 @@
+# Optional ESPHome package for the speaking satellite. Install the panel first.
+# Replace the action with the exact one shown by Home Assistant for your XIAO.
+substitutions:
+  decora_history_action: esphome.xiao_decora_record_turn
+  decora_history_name: "Assist"
+
+globals:
+  - id: decora_heard
+    type: std::string
+    restore_value: false
+
+voice_assistant:
+  on_start:
+    - lambda: id(decora_heard).clear();
+  on_stt_end:
+    - lambda: id(decora_heard) = x;
+  on_tts_start:
+    - if:
+        condition:
+          lambda: return !id(decora_heard).empty() && !x.empty();
+        then:
+          # Use plain data for both strings. Only the source identity is templated.
+          - homeassistant.action:
+              action: ${decora_history_action}
+              data:
+                assistant_name: "${decora_history_name}"
+                question_text: !lambda return id(decora_heard);
+                answer_text: !lambda return x;
+              variables:
+                source_mac: !lambda |-
+                  char address[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+                  return std::string(get_mac_address_pretty_into_buffer(address));
+              data_template:
+                source_satellites: >-
+                  {%- set source = namespace(ids=[]) -%}
+                  {%- for sat in states.assist_satellite -%}
+                    {%- set links = device_attr(sat.entity_id, 'connections') or [] -%}
+                    {%- if ('mac', source_mac | lower) in links or ('mac', source_mac | upper) in links -%}
+                      {%- set source.ids = source.ids + [sat.entity_id] -%}
+                    {%- endif -%}
+                  {%- endfor -%}
+                  |{{ source.ids | join('|') }}|
+          - lambda: id(decora_heard).clear();

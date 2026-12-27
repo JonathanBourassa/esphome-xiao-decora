@@ -1,0 +1,8 @@
+# === DECORA UPDATE START ===
+# Builder fetches the shared firmware when you validate or install.
+packages:
+  decora:
+    url: https://github.com/JonathanBourassa/esphome-xiao-decora
+    ref: main
+    files: [firmware.yaml]
+    refresh: always

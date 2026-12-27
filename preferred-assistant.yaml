@@ -1,0 +1,18 @@
+# Optional Home Assistant YAML for panels using Preferred with multiple assistants.
+# Under an existing command_line: key, append only the list item.
+command_line:
+  - sensor:
+      name: Decora Preferred Assistant
+      unique_id: decora_preferred_assistant
+      scan_interval: 60
+      command: |-
+        python3 -c '
+        import json
+        from pathlib import Path
+        try:
+            data = json.loads(Path("/config/.storage/assist_pipeline.pipelines").read_text(encoding="utf-8"))["data"]
+            name = next(item["name"] for item in data["items"] if item["id"] == data["preferred_item"])
+            print(name.strip() or "unknown")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+            print("unknown")
+        '
