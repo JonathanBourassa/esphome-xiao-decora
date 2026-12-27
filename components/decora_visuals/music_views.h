@@ -13,7 +13,9 @@ struct MusicViews {
   uint32_t drawn{};
   int levels[12]{}, peaks[12]{}, flash{};
   float phase{};
-  bool live{};
+  bool live{}, waiting{}, pending{};
+  uint32_t wait_since{};
+  bool showing_cover() const { return !page || pending; }
   std::string notice;
 
   void begin(lv_obj_t *music) {
@@ -118,36 +120,44 @@ struct MusicViews {
       if (x*x+y*y<6+flash/4+12*low) pixels[(70+y)*140+70+x]=rgb(128+flash/2,243,255);
     }
   }
-  void update(Visuals &feed, int selected, bool visible, bool playing, bool en,
+  void update(Visuals &feed, int selected, bool visible, bool playing, bool buffering, bool en,
               const std::string &player, uint32_t now) {
     if (source!=selected || (!visible && page)) {
       source=selected;
       page=0;
       last_page=-1;
-      live=false;
+      live=waiting=pending=false;
     }
-    // Start MilkDrop behind the cover so swiping never restarts the WebSocket.
-    feed.select(Visuals::Source(source),visible && playing && (page || source==Visuals::MILK),
-                player,page==0);
+    // Subscribe as soon as the player buffers. Navigation and transient
+    // buffering must not cancel a handshake or a live subscription.
+    const bool milk=source==Visuals::MILK && (playing || buffering);
+    feed.select(Visuals::Source(source),milk || (visible && playing && page),player,showing_cover());
     if (!panel) return;
-    const bool changed=last_page!=page;
-    // The worker keeps the preview current. The cover never polls its lock.
+    // A swipe selects the destination immediately. Keep the actual cover
+    // visible during startup, and show genuine errors without a grace period.
     Visuals::Snapshot data{};
-    if (page && ((!changed && now-drawn<46) || !feed.try_read(data))) return;
+    if (page && ((last_page==page && now-drawn<46) || !feed.try_read(data))) return;
+    const bool warming=page && milk && data.state==Visuals::WAITING;
+    if (warming && !waiting) wait_since=now;
+    waiting=warming;
+    const bool hold=waiting && now-wait_since<12000;
+    const bool changed=last_page!=page || hold!=pending;
     if (changed) {
       last_page=page;
-      lv_obj_set_hidden(panel,!page);
+      pending=hold;
+      lv_obj_set_hidden(panel,showing_cover());
       for (int i=0;i<3;i++) {
         lv_obj_set_hidden(dots[i],!source);
-        lv_obj_set_style_bg_color(dots[i],lv_color_hex(i==page ? 0x68F3C0 : 0x345570),0);
+        lv_obj_set_style_bg_color(dots[i],lv_color_hex(i!=page ? 0x345570 : pending ? 0xFFC766 : 0x68F3C0),0);
       }
-      if (!page) live=false;
+      if (showing_cover()) live=false;
     }
     if (!page) return;
     drawn=now;
+    if (pending) return;
     std::string msg;
     if (source==Visuals::SPIN && !feed.code.empty()) msg="SENDSPIN\n"+feed.code;
-    else if (!playing) {
+    else if (!playing && !milk) {
       if (!changed && live && notice.empty()) return;
       msg=en ? "Play music" : "Lancer musique";
     } else if (data.state!=Visuals::LIVE) {

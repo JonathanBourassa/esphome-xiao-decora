@@ -169,7 +169,7 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
   std::string player_;
   uint32_t retry_{};
   int64_t started_{};
-  bool first_wave_{};
+  bool first_wave_{}, first_ready_{};
   void milestone(const char *stage) const {
     ESP_LOGD("decora.visuals", "MilkDrop %s after %u ms", stage,
              unsigned((esp_timer_get_time()-started_)/1000));
@@ -245,14 +245,23 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
   }
 
   bool poll_milk() {
-    std::lock_guard<std::mutex> lock(lock_);
-    const auto now=esp_timer_get_time();
-    if (milk_->synced && cover_.load(std::memory_order_relaxed)) {
-      milk_->advance(now);
-      bool discarded=false;
-      milk_->beats.take(now+milk_->offset,discarded);
+    bool ready, probe;
+    {
+      std::lock_guard<std::mutex> lock(lock_);
+      const auto now=esp_timer_get_time();
+      if (milk_->synced && cover_.load(std::memory_order_relaxed)) {
+        milk_->advance(now);
+        bool discarded=false;
+        milk_->beats.take(now+milk_->offset,discarded);
+      }
+      ready=milk_->last!=0;
+      probe=milk_->probe_due(now);
     }
-    return milk_->probe_due(now);
+    if (ready && !first_ready_) {
+      first_ready_=true;
+      milestone("first displayable frame");
+    }
+    return probe;
   }
 
   void viewer() {
@@ -281,7 +290,9 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     cfg.network_timeout_ms=5000;
     cfg.task_core_id_set=true;
     cfg.task_core_id=xPortGetCoreID();
-    cfg.task_prio=1;
+    // Restore the receiver's pre-0.11.3 priority on its dedicated side
+    // of the chip so the initial waveform burst can drain promptly.
+    cfg.task_prio=2;
     ended_=false;
     authenticated_=false;
     auto ws=esp_websocket_client_init(&cfg);
@@ -289,7 +300,7 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     esp_websocket_register_events(ws,WEBSOCKET_EVENT_ANY,event,this);
     bool sent=false;
     started_=esp_timer_get_time();
-    first_wave_=false;
+    first_wave_=first_ready_=false;
     if (esp_websocket_client_start(ws)==ESP_OK) {
       while (!cancel_ && !ended_) {
         if (!authenticated_ && esp_timer_get_time()-started_>11000000) break;
