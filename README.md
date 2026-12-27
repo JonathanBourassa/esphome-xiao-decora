@@ -183,7 +183,7 @@ Download [update.html](update.html) and open it locally. Enter the existing devi
 
 ## Link devices
 
-**0.11.0** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
+**0.11.1** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
 
 1. In Home Assistant, assign the XIAO to the same **Area** as your voice satellite. If you used the old Decora blueprint, disable its automation.
 2. Under **Settings → Devices & services → ESPHome**, select the gear beside the XIAO entry. Enable **Allow the device to perform Home Assistant actions** and submit. Only grant this access to a panel you trust. [About this permission](https://www.home-assistant.io/integrations/esphome/#options)
@@ -196,11 +196,11 @@ Choose the switch under **Mic / wake word** on the touchscreen, or enter the swi
 
 Choose **Enable Voice Assistant** on a Louder to turn wake-word listening on or off. Turning off wake-word listening leaves manual Assist available. Choose **Mic mute** only for a switch that mutes the microphone when on. If neither is available, choose **None**.
 
-Tap the gear at the top of the touchscreen to return to setup. Changing the satellite prompts a new search for the other controls. Moving the XIAO to a different Home Assistant area keeps your saved choices.
+Tap the gear in the top-right corner to return to setup. On Music, you can swipe up or down starting anywhere in the header, including the gear. Changing the satellite prompts a new search for the other controls. Moving the XIAO to a different Home Assistant area keeps your saved choices.
 
 On the Home Assistant device page, **Configuration → Language** switches between French and English. **Diagnostic → Device links** shows the connection status. For manual setup, enter entity IDs under **Configuration** and press **Apply device links**. Commands pause while edits are pending.
 
-The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.11.0 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
+The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.11.1 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
 
 [Decora files (MIT)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Firmware source and licenses (includes GPLv3 ESPHome runtime)](xiao-decora-0.2.0-source.zip)
 
