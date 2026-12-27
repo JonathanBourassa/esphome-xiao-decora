@@ -126,7 +126,9 @@ struct MusicViews {
       last_page=-1;
       live=false;
     }
-    feed.select(Visuals::Source(source),visible && page && playing,player);
+    // Start MilkDrop behind the cover so swiping never restarts the WebSocket.
+    const bool warm = visible && playing && source==Visuals::MILK;
+    feed.select(Visuals::Source(source),warm || (visible && page && playing),player);
     if (!panel) return;
     const bool changed=last_page!=page;
     if (changed) {
@@ -138,9 +140,11 @@ struct MusicViews {
       }
       if (!page) live=false;
     }
-    if (!page || (!changed && now-drawn<46)) return;
+    // Drain the timeline on the cover too, without allocating or drawing a canvas.
+    if ((!page && !warm) || (!changed && now-drawn<46)) return;
     drawn=now;
     auto data=feed.read();
+    if (!page) return;
     std::string msg;
     if (source==Visuals::SPIN && !feed.code.empty()) msg="SENDSPIN\n"+feed.code;
     else if (!playing) {

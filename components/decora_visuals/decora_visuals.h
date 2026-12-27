@@ -1,6 +1,7 @@
 #pragma once
 #include "esphome/components/sendspin/sendspin_hub.h"
 #include "esphome/components/json/json_util.h"
+#include "esphome/core/log.h"
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -46,7 +47,7 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     }
     if (source!=MILK || !watching || player.empty()) {
       cancel_=true;
-      retry_=0;
+      if (!running_) retry_=0;
       return;
     }
     if (running_) {
@@ -141,14 +142,34 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     Analyzer fft;
     Timeline<Bands,1024> audio;
     Timeline<bool,256> beats;
-    int64_t previous{}, offset{}, last{};
+    int64_t previous{}, offset{}, last{}, probe{};
     Bands current{};
     bool synced{};
+
+    // A startup reply may be delayed behind the relay's initial waveform burst.
+    // Retry promptly until synchronized, then resume the normal 15 s cadence.
+    bool probe_due(int64_t now) {
+      if (probe && now-probe < (synced ? 15000000 : 500000)) return false;
+      probe=now;
+      return true;
+    }
+    bool sync(int64_t a,int64_t b,int64_t c,int64_t d) {
+      if (a<=0 || a>d || d-a>1000000 || b<=0 || c<b || c>INT64_MAX/4) return false;
+      offset=((b-a)+(c-d))/2;
+      synced=true;
+      return true;
+    }
   };
   Milk *milk_{};
   const char *server_{}, *token_{};
   std::string player_;
   uint32_t retry_{};
+  int64_t started_{};
+  bool first_wave_{};
+  void milestone(const char *stage) const {
+    ESP_LOGD("decora.visuals", "MilkDrop %s after %u ms", stage,
+             unsigned((esp_timer_get_time()-started_)/1000));
+  }
   std::atomic<bool> running_{false}, cancel_{false}, ended_{false}, authenticated_{false};
   std::atomic<State> state_{WAITING};
   void reset_milk(bool full) {
@@ -156,7 +177,10 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     milk_->audio.clear();
     milk_->beats.clear();
     milk_->previous=milk_->last=0;
-    if (full) milk_->synced=false;
+    if (full) {
+      milk_->synced=false;
+      milk_->probe=0;
+    }
   }
   void receive(const esp_websocket_event_data_t &event) {
     if (event.payload_offset || event.data_len!=event.payload_len || !event.data_ptr) return;
@@ -165,17 +189,23 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
       JsonDocument doc;
       if (deserializeJson(doc,p,event.data_len)) return;
       const char *type=doc["type"] | "";
-      if (!strcmp(type,"auth_ok")) authenticated_=true;
+      if (!strcmp(type,"auth_ok")) {
+        authenticated_=true;
+        milestone("authenticated");
+      }
       else if (!strcmp(type,"error")) {state_=authenticated_ ? PLAYER : AUTH; ended_=true;}
       else if (!strcmp(type,"stream/clear") || !strcmp(type,"stream/end")) reset_milk(false);
       else if (!strcmp(type,"server/time")) {
         auto v=doc["payload"].as<JsonObjectConst>();
         int64_t a=v["client_transmitted"] | int64_t(0), b=v["server_received"] | int64_t(0);
         int64_t c=v["server_transmitted"] | int64_t(0), d=esp_timer_get_time();
-        if (a<=0 || a>d || d-a>1000000 || b<=0 || c<b || c>INT64_MAX/4) return;
-        std::lock_guard<std::mutex> lock(lock_);
-        milk_->offset=((b-a)+(c-d))/2;
-        milk_->synced=true;
+        bool first;
+        {
+          std::lock_guard<std::mutex> lock(lock_);
+          first=!milk_->synced;
+          if (!milk_->sync(a,b,c,d)) return;
+        }
+        if (first) milestone("synchronized");
       }
       return;
     }
@@ -187,6 +217,10 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
       std::lock_guard<std::mutex> lock(lock_);
       m.beats.push(at,true);
     } else if (*p==22 && event.data_len==1033) {
+      if (!first_wave_) {
+        first_wave_=true;
+        milestone("first waveform");
+      }
       const auto gap=at-m.previous;
       m.previous=at;
       if (gap<2500 || gap>130000) return;
@@ -223,11 +257,13 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
     if (!ws) {state_=MEMORY; return;}
     esp_websocket_register_events(ws,WEBSOCKET_EVENT_ANY,event,this);
     bool sent=false;
-    uint32_t began=millis(), ping=0;
+    started_=esp_timer_get_time();
+    first_wave_=false;
     if (esp_websocket_client_start(ws)==ESP_OK) {
       while (!cancel_ && !ended_) {
-        if (!authenticated_ && millis()-began>11000) break;
+        if (!authenticated_ && esp_timer_get_time()-started_>11000000) break;
         if (!sent && esp_websocket_client_is_connected(ws)) {
+          milestone("connected");
           JsonDocument auth;
           auth["type"]="auth";
           auth["token"]=token_;
@@ -236,11 +272,15 @@ class Visuals : public ::sendspin::VisualizerRoleListener {
           if (esp_websocket_client_send_text(ws,msg.data(),msg.size(),pdMS_TO_TICKS(500))!=int(msg.size())) break;
           sent=true;
         }
-        if (authenticated_ && (!ping || millis()-ping>15000)) {
+        bool probe=false;
+        if (authenticated_) {
+          std::lock_guard<std::mutex> lock(lock_);
+          probe=milk_->probe_due(esp_timer_get_time());
+        }
+        if (probe) {
           const std::string sync="{\"type\":\"client/time\",\"payload\":{\"client_transmitted\":"+
                                  std::to_string(esp_timer_get_time())+"}}";
           if (esp_websocket_client_send_text(ws,sync.data(),sync.size(),pdMS_TO_TICKS(500))!=int(sync.size())) break;
-          ping=millis();
         }
         vTaskDelay(pdMS_TO_TICKS(40));
       }
