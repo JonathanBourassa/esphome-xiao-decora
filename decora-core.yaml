@@ -6,11 +6,12 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.10.2"
+    version: "0.11.0"
   on_boot:
     priority: 350
     then:
       - lambda: |-
+          id(visual_hub).set_enabled(false);
           ESP_LOGI("decora", "Starting panel");
           decora::panel.begin(id(${decora_stage | default("stage")}), id(command), id(pair_qr));
           ESP_LOGI("decora", "Panel ready");
@@ -95,6 +96,24 @@ api:
                 !id(link_ticket).empty()) id(link_reply) = choices.str();
 
 
+external_components:
+  - source:
+      type: git
+      url: https://github.com/JonathanBourassa/esphome-xiao-decora.git
+      ref: 6f18e78450fe32505972875673a5386a95c17557
+    refresh: never
+    components: [decora_visuals]
+sendspin:
+  id: visual_hub
+  unpaired_access: false
+  on_display_pairing_code:
+    - lambda: |-
+        id(visual_feed).pairing(code);
+  on_clear_pairing_code:
+    - lambda: id(visual_feed).pairing("");
+decora_visuals:
+  id: visual_feed
+  hub: visual_hub
 esp32:
   board: seeed_xiao_esp32s3
   flash_size: 16MB
@@ -112,6 +131,18 @@ http_request:
   timeout: 2500ms
   verify_ssl: true
 image:
+  - platform: sendspin
+    format: JPEG
+    resize: 140x140
+    type: RGB565
+    current_image:
+      id: spin_art
+    on_image_display:
+      - lambda: id(spin_ready) = true;
+    on_image_clear:
+      - lambda: id(spin_ready) = false;
+    on_image_error:
+      - lambda: id(spin_ready) = false;
   - platform: online_image
     # RAM decoder and LVGL source only. The background task owns all downloads.
     id: album_art
@@ -145,6 +176,15 @@ text:
     restore_value: true
     max_length: 255
     pattern: '^(?:media_player\.[a-z0-9_]+)?$'
+  - platform: template
+    id: milkdrop_player
+    name: MilkDrop player ID
+    icon: mdi:music-box-outline
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 160
   - platform: template
     id: music_target
     name: Music Assistant player
@@ -283,6 +323,9 @@ voice_assistant:
         id(talk_output).clear();
 
 globals:
+  - id: spin_ready
+    type: bool
+    initial_value: 'false'
   - id: assist_history
     type: 'std::vector<std::array<std::string, 3>>'
     restore_value: false
@@ -342,6 +385,14 @@ globals:
     type: std::string
 
 text_sensor:
+  - platform: sendspin
+    id: spin_title
+    type: title
+    internal: true
+  - platform: sendspin
+    id: spin_artist
+    type: artist
+    internal: true
   - platform: template
     id: room_status
     name: Device links
@@ -350,6 +401,15 @@ text_sensor:
     update_interval: never
 
 select:
+  - platform: template
+    id: visual_source
+    name: Music visualizer
+    icon: mdi:chart-bar
+    entity_category: config
+    options: ["Disabled", "MilkDrop", "Sendspin"]
+    initial_option: "Disabled"
+    optimistic: true
+    restore_value: true
   - platform: template
     id: ui_language
     name: Language
@@ -477,6 +537,11 @@ lvgl:
     - image:
         id: cover_image
         src: album_art
+        hidden: true
+        clickable: false
+    - image:
+        id: spin_cover
+        src: spin_art
         hidden: true
         clickable: false
     - qrcode:
@@ -763,6 +828,7 @@ script:
             lv_obj_t *home{}, *back{};
             lv_point_t origin{};
             bool moved{};
+            esphome::decora_visuals::MusicViews visuals;
             void watch_swipe(lv_obj_t *obj, bool check_release = false) {
               // Keep the starting button until release, even if the finger crosses a neighbour.
               lv_obj_set_press_lock(obj, true);
@@ -781,6 +847,13 @@ script:
                 // Keep a little finger jitter, but never turn an aborted drag into speech.
                 // Latch the cancellation even if the finger returns to the start.
                 if (dx * dx + dy * dy >= 10 * 10) self->moved = true;
+                if (std::abs(dy)>=26 && std::abs(dy)>std::abs(dx) &&
+                    !lv_obj_is_hidden(self->music) && lv_obj_is_hidden(self->wifi) &&
+                    id(talk_phase).empty() && !id(link_open)) {
+                  if (lv_event_get_code(e)!=LV_EVENT_RELEASED) lv_indev_wait_release(in);
+                  self->visuals.cycle(dy<0 ? 1 : -1);
+                  return;
+                }
                 if (std::abs(dx) < 24 || std::abs(dx) <= std::abs(dy)) return;
                 if (lv_event_get_code(e) != LV_EVENT_RELEASED) lv_indev_wait_release(in);
                 if (!lv_obj_is_hidden(self->wifi) || !id(talk_phase).empty()) return;
@@ -1182,11 +1255,20 @@ script:
               // Lift only the two groove strokes in the pinned vinyl package for the small LCD.
               static const char ma[] = R"disc(${decora_vinyl | string | replace('[0.251, 0.3843, 0.4863, 1]', '[0.5216, 0.7294, 0.8588, 1]') | replace("'", '"') | replace('True', 'true') | replace('False', 'false')})disc";
               static const char ha[] = R"disc(${decora_ha | string | replace('[0.251, 0.3843, 0.4863, 1]', '[0.5216, 0.7294, 0.8588, 1]') | replace("'", '"') | replace('True', 'true') | replace('False', 'false')})disc";
-              const bool showing = lv_obj_is_hidden(id(cover_image)) && lv_obj_is_hidden(wifi) &&
+              static const char spin[] = R"disc(${decora_spin | string | replace('[0.251, 0.3843, 0.4863, 1]', '[0.5216, 0.7294, 0.8588, 1]') | replace("'", '"') | replace('True', 'true') | replace('False', 'false')})disc";
+              const bool spin_track = visuals.source==2 && (!id(spin_title).state.empty() || id(spin_ready));
+              const bool spin_artwork = spin_track && id(spin_ready);
+              if (lv_obj_is_hidden(id(spin_cover))==spin_artwork) {
+                lv_obj_set_hidden(id(spin_cover), !spin_artwork);
+                if (spin_artwork) lv_obj_move_foreground(id(spin_cover));
+              }
+              const bool showing = !visuals.page && !spin_artwork &&
+                                   (spin_track || lv_obj_is_hidden(id(cover_image))) && lv_obj_is_hidden(wifi) &&
                                    !lv_obj_is_hidden(music);
               const bool direct = id(direct_playback);
-              if (showing && record.source != (direct ? ha : ma)) {
-                record.mount(lv_obj_get_parent(id(cover_image)), direct ? ha : ma);
+              const char *disc = spin_track ? spin : (direct ? ha : ma);
+              if (showing && record.source != disc) {
+                record.mount(lv_obj_get_parent(id(cover_image)), disc);
                 lv_obj_move_foreground(id(cover_image));
               }
               record.show(showing, id(record_playing));
@@ -1200,7 +1282,7 @@ script:
               watch_swipe(journal.view);
               watch_swipe(journal.body);
               for (auto *view : {home, music}) {
-                watch_swipe(view, view == home);
+                watch_swipe(view, true);
                 for (uint32_t i = 0; i < lv_obj_get_child_count(view); ++i) {
                   auto *obj = lv_obj_get_child(view, i);
                   if (!lv_obj_check_type(obj, &lv_label_class)) {
@@ -1208,7 +1290,12 @@ script:
                       lv_obj_set_hidden(obj, true);
                       continue;
                     }
-                    watch_swipe(obj);
+                    watch_swipe(obj, view == music);
+                    // A release-only flick can still produce a CLICKED event on a locked button.
+                    if (view==music && obj!=back) lv_obj_add_event_cb(obj, [](lv_event_t *e) {
+                      auto *self=static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                      if (self->moved && lv_indev_active()) lv_event_stop_processing(e);
+                    }, static_cast<lv_event_code_t>(LV_EVENT_CLICKED | LV_EVENT_PREPROCESS), this);
                     continue;
                   }
                   const int y = lv_obj_get_style_y(obj, LV_PART_MAIN);
@@ -1271,6 +1358,9 @@ script:
               lv_obj_align(sleeve, LV_ALIGN_TOP_MID, 0, 30);
               lv_obj_set_style_clip_corner(sleeve, true, 0);
               lv_obj_set_parent(id(cover_image), sleeve);
+              lv_obj_set_parent(id(spin_cover), sleeve);
+              lv_obj_center(id(spin_cover));
+              visuals.begin(music);
               // Letterbox non-square art without letting the record show through.
               lv_obj_set_size(id(cover_image), 140, 140);
               lv_obj_set_style_bg_color(id(cover_image), lv_color_hex(0x10263D), 0);
@@ -1350,7 +1440,15 @@ script:
               }
               listening.update(now);
               update_mic(now);
-              if (music) update_record();
+              if (music) {
+                const auto source=id(visual_source).current_option();
+                const int selected=source=="MilkDrop" ? 1 : (source=="Sendspin" ? 2 : 0);
+                visuals.update(*id(visual_feed), selected,
+                  !lv_obj_is_hidden(music) && lv_obj_is_hidden(wifi) && !id(link_open) && id(talk_phase).empty(),
+                  id(record_playing), id(ui_language).current_option()=="English",
+                  id(milkdrop_player).state.empty() ? id(speaker_target).state : id(milkdrop_player).state, now);
+                update_record();
+              }
               if (hint && !strcmp(lv_label_get_text(hint), "USR2 / WI-FI"))
                 lv_label_set_text(hint, "2X + / WI-FI");
               if (manual_qr) {
@@ -2045,6 +2143,8 @@ script:
                 dirty = true;
               }
             }
+            std::string spin_song, spin_singer;
+            bool spin_metadata{};
             void update_cover(bool online) {
               const bool direct = id(direct_playback);
               const auto &state = direct ? audio : music;
@@ -2168,7 +2268,15 @@ script:
               id(record_playing) = linked_players && state == "playing";
               // The output speaker can still be playing while MA buffers.
               id(playback_active) = linked_players && (audio == "playing" || music == "playing");
-              update_cover(online);
+              const bool spin = id(visual_source).current_option()=="Sendspin" &&
+                (!id(spin_title).state.empty() || id(spin_ready));
+              if (spin_metadata!=spin || spin_song!=id(spin_title).state || spin_singer!=id(spin_artist).state) {
+                spin_metadata=spin;
+                spin_song=id(spin_title).state;
+                spin_singer=id(spin_artist).state;
+                dirty=true;
+              }
+              update_cover(online && !spin);
               if (was_english != english()) { was_english = english(); dirty = true; }
               const char *msg = !online ?
                 (linked && id(radio).is_connected() ? (english() ? "Home Assistant\noffline" : "Home Assistant\nhors ligne") : "") :
@@ -2185,7 +2293,9 @@ script:
               if (!online || (!dirty && millis() - last_draw < 20000)) return;
               last_draw = millis();
               dirty = false;
-              decora::panel.sync(talking ? "processing" : voice, state, direct ? speaker_title : title, direct ? speaker_artist : artist, muted,
+              decora::panel.sync(talking ? "processing" : voice, state,
+                                 spin && !spin_song.empty() ? spin_song : (direct ? speaker_title : title),
+                                 spin && !spin_singer.empty() ? spin_singer : (direct ? speaker_artist : artist), muted,
                                  shown_assistant,
                                  percent(level), percent(direct || player == speaker ? level : music_level));
             }

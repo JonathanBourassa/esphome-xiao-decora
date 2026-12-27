@@ -4,3 +4,4 @@
 substitutions:
   decora_vinyl: !include vinyl.json
   decora_ha: !include vinyl-ha.json
+  decora_spin: !include vinyl-sendspin.json

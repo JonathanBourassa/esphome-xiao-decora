@@ -92,6 +92,38 @@ The XIAO downloads artwork in the background, keeping up to 512 KiB of compresse
 
 To add a trusted Home Assistant HTTPS address for the proxy, add `decora_art_https: "https://ha.example.org"` under the existing `substitutions` in your device header. Replace the example with your own Home Assistant origin, without a path or trailing slash. Keep that header on future updates. Never paste a signed artwork link into the configuration.
 
+### Optional music visualizers
+
+In Home Assistant, open the **XIAO device → Configuration → Music visualizer**. The selection survives a restart. **Disabled** is the default. It leaves the normal album view in place and disconnects both visualizer sources. Neither source uses the XIAO microphone.
+
+Choose **Sendspin** or **MilkDrop** to enable vertical swipes on Music. Swipe up from the cover to see three animated rings driven by bass, mids and treble, then a 12-band spectrum with peak markers, then the cover again. Swipe down to reverse direction. The three dots on the right show your position. The bars display levels from low to high frequencies and do not change the sound. Pause freezes the current picture. Swipe right from any view to return to Assist. Reopening Music starts on the cover.
+
+#### Sendspin
+
+1. Enable Sendspin on the player that will produce sound. In Music Assistant, verify the speaker actually uses the Sendspin output. A speaker listed only as **Home Assistant MediaPlayers → Native** needs a compatible output before it can lead a Sendspin group.
+2. Select **Sendspin** on the XIAO. In Music Assistant, pair the XIAO display if prompted. For a manual pairing code, open Music on the panel and swipe up. The panel requires pairing and does not accept unpaired control.
+3. Group the XIAO display with the playing Sendspin speaker in Music Assistant. Keep the XIAO's **Music Assistant player** and **Satellite speaker** links pointed at the players you want to control. Check those links if your speaker changes entity IDs. The panel follows the group you assign, so choose the same room for both.
+
+The XIAO requests synchronized frequency levels, beats, title, artist and album art. It produces no sound. The cover view uses Sendspin metadata and a mint **SEND SPIN** record when a Sendspin track has no cover. Without Sendspin track information the existing player metadata and artwork remain available. Playback status and transport controls still follow the Home Assistant links. If the bars stay idle, check the group and whether the server supports the visualizer role. On isolated networks, verify Sendspin discovery and connectivity between Music Assistant and both devices.
+
+#### MilkDrop
+
+Use this option for audio decoded by Music Assistant, including a speaker using the Home Assistant native output. Playback sent straight to a speaker outside Music Assistant may have no waveform.
+
+1. In **Music Assistant → Settings → Marketplace**, find and add **MilkDrop Visualizer**. This beta plugin's viewer protocol can change. The panel targets the Music Assistant 2.11.2 waveform format.
+2. Set up a trusted secure WebSocket endpoint for the Music Assistant server. It must support WebSocket upgrades at `/milkdrop_visualizer`. Use the server's own secure origin or a trusted HTTPS reverse proxy with a valid certificate. A Home Assistant sidebar or ingress URL will not work. From an isolated IoT VLAN, allow the panel to reach that host and port.
+3. Create a Music Assistant access token for a dedicated user with access to the player. Keep the token private. Raw ESPHome validation output may contain the token even when it looks hidden. Do not share that output or your compiled firmware. Save it in **ESPHome Device Builder → Secrets** as `decora_ma_token`. Add the following top-level block above the update marker in this panel's YAML. Replace the example host. Keep this block in your personal header across updates.
+
+```yaml
+decora_visuals:
+  server: "wss://music.example.org"
+  token: !secret decora_ma_token
+```
+
+4. Install wirelessly, then select **MilkDrop**. For the native Home Assistant output, leave **MilkDrop player ID** empty to use the linked satellite speaker entity ID. For other outputs enter the exact player ID from Music Assistant. The panel opens the waveform connection only when playing on a visualizer page. It computes the bands in memory. Timing depends on the position reported by the player.
+
+**Quick hardware check** — Start a familiar track, swipe through all three views, pause and resume, then skip tracks. Confirm that artwork and text follow the song, that the bars respond to the music, and that swiping over a transport button leaves playback alone. Switch back to **Disabled** and verify that only the cover view remains.
+
 ## Album artwork on an isolated IoT VLAN
 
 If your cover appears, skip this step. If the artist and title appear but the vinyl keeps spinning on an album with a cover, check which device starts each connection. This applies to both USB and Builder installs of firmware with album artwork.
@@ -151,7 +183,7 @@ Download [update.html](update.html) and open it locally. Enter the existing devi
 
 ## Link devices
 
-**0.10.2** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
+**0.11.0** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
 
 1. In Home Assistant, assign the XIAO to the same **Area** as your voice satellite. If you used the old Decora blueprint, disable its automation.
 2. Under **Settings → Devices & services → ESPHome**, select the gear beside the XIAO entry. Enable **Allow the device to perform Home Assistant actions** and submit. Only grant this access to a panel you trust. [About this permission](https://www.home-assistant.io/integrations/esphome/#options)
@@ -168,7 +200,7 @@ Tap the gear at the top of the touchscreen to return to setup. Changing the sate
 
 On the Home Assistant device page, **Configuration → Language** switches between French and English. **Diagnostic → Device links** shows the connection status. For manual setup, enter entity IDs under **Configuration** and press **Apply device links**. Commands pause while edits are pending.
 
-The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.10.2 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
+The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.11.0 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
 
 [Decora files (MIT)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Firmware source and licenses (includes GPLv3 ESPHome runtime)](xiao-decora-0.2.0-source.zip)
 
