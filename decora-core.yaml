@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.12.1"
+    version: "0.12.2"
   on_boot:
     priority: 350
     then:
@@ -100,7 +100,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/JonathanBourassa/esphome-xiao-decora.git
-      ref: a03439656234442245405c5534d4eab08d2fb11e
+      ref: 70a8e9378c7430f20726b384234252b43a9debd5
     refresh: never
     components: [decora_visuals]
 sendspin:
@@ -418,7 +418,7 @@ select:
     name: Default music view
     icon: mdi:view-dashboard
     entity_category: config
-    options: ["Album artwork","Animation","Spectrum EQ"]
+    options: ["Album artwork","Animation"]
     initial_option: "Album artwork"
     optimistic: true
     restore_value: true
@@ -436,7 +436,7 @@ select:
     name: Animation style
     icon: mdi:waveform
     entity_category: config
-    options: ["Neon Rings","Golden Ripples","Wireframe Tunnel","Twin Waves","Prism Falls","Drift","Wave Tiles","Silk Ribbon","Kaleidoscope","Cascade","Ember","Light Fall","Particle Dance","Dot Grid"]
+    options: ["Neon Rings","Golden Ripples","Wireframe Tunnel","Twin Waves","Prism Falls","Drift","Wave Tiles","Silk Ribbon","Kaleidoscope","Cascade","Ember","Light Fall","Particle Dance","Dot Grid","Spectrum EQ"]
     initial_option: "Neon Rings"
     optimistic: true
     restore_value: true
@@ -865,21 +865,43 @@ script:
             // each Music movement on the same loop before release can replace
             // it, even when a frame takes longer than the input timer period.
             struct MusicInput : public esphome::touchscreen::TouchListener {
-              lv_obj_t *music{};
+              VolumeKeys *owner{};
               lv_indev_t *pointer{};
               bool tracking{};
+              bool interactive() const {
+                return owner->music && !lv_obj_is_hidden(owner->music) &&
+                       lv_obj_is_hidden(owner->wifi) && lv_obj_is_hidden(owner->saver.shield) &&
+                       !id(link_open) && id(talk_phase).empty();
+              }
               void update(const esphome::touchscreen::TouchPoints_t &points) override {
                 if (points.empty()) return;
-                const auto state = points.front().state;
-                if (state == esphome::touchscreen::STATE_PRESSED)
-                  tracking = music && !lv_obj_is_hidden(music);
-                if (tracking && !(state & esphome::touchscreen::STATE_RELEASING))
-                  lv_indev_read(pointer);
+                const auto &p=points.front();
+                auto &views=owner->visuals;
+                if (p.state==esphome::touchscreen::STATE_PRESSED) {
+                  tracking=owner->music && !lv_obj_is_hidden(owner->music);
+                  if (tracking && interactive()) views.start_touch(millis());
+                }
+                if (!tracking || (p.state & esphome::touchscreen::STATE_RELEASING)) return;
+                if (views.finger.active) {
+                  if (!interactive()) views.finger.moved=views.finger.handled=true;
+                  const bool back=views.move_touch(int(p.x)-p.x_org,int(p.y)-p.y_org);
+                  // Consume the contact before LVGL can synthesize a click.
+                  // Stationary taps on visible controls still go to LVGL.
+                  if (views.block_click()) {
+                    owner->moved=true;
+                    lv_indev_wait_release(pointer);
+                  }
+                  if (back) lv_obj_send_event(owner->back,LV_EVENT_CLICKED,nullptr);
+                }
+                lv_indev_read(pointer);
               }
               void release() override {
                 if (!tracking) return;
-                tracking = false;
+                tracking=false;
+                auto &views=owner->visuals;
+                if (!interactive()) views.finger.moved=true;
                 lv_indev_read(pointer);
+                views.finish_touch(millis());
               }
             } music_input;
             void watch_swipe(lv_obj_t *obj, bool check_release = false) {
@@ -896,17 +918,11 @@ script:
                   self->moved = false;
                   return;
                 }
+                if (self->visuals.finger.active) return;
                 const int dx = p.x - self->origin.x, dy = p.y - self->origin.y;
                 // Keep a little finger jitter, but never turn an aborted drag into speech.
                 // Latch the cancellation even if the finger returns to the start.
                 if (dx * dx + dy * dy >= 10 * 10) self->moved = true;
-                if (std::abs(dy)>=18 && std::abs(dy)>std::abs(dx) &&
-                    !lv_obj_is_hidden(self->music) && lv_obj_is_hidden(self->wifi) &&
-                    id(talk_phase).empty() && !id(link_open)) {
-                  if (lv_event_get_code(e)!=LV_EVENT_RELEASED) lv_indev_wait_release(in);
-                  self->visuals.cycle(dy<0 ? 1 : -1);
-                  return;
-                }
                 if (std::abs(dx) < 24 || std::abs(dx) <= std::abs(dy)) return;
                 if (lv_event_get_code(e) != LV_EVENT_RELEASED) lv_indev_wait_release(in);
                 if (!lv_obj_is_hidden(self->wifi) || !id(talk_phase).empty()) return;
@@ -1437,11 +1453,6 @@ script:
               lv_obj_center(id(spin_cover));
               visuals.gear = gear;
               visuals.begin(music);
-              watch_swipe(visuals.panel, true);
-              lv_obj_add_event_cb(visuals.panel, [](lv_event_t *e) {
-                auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
-                if (!self->moved) self->visuals.tap(millis());
-              }, LV_EVENT_CLICKED, this);
               // Letterbox non-square art without letting the record show through.
               lv_obj_set_size(id(cover_image), 140, 140);
               lv_obj_set_style_bg_color(id(cover_image), lv_color_hex(0x10263D), 0);
@@ -1509,7 +1520,7 @@ script:
               }
               arrange_music();
               // Register after the LVGL listener so its pointer state is current.
-              music_input.music = music;
+              music_input.owner = this;
               music_input.pointer = id(panel_pointer).get_drv();
               id(touch).register_listener(&music_input);
               ap_note = lv_label_create(wifi);
