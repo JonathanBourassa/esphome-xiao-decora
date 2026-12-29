@@ -23,8 +23,35 @@ static void check_dynamics(int width,int height) {
   assert(silk_rows(150,0)>2*silk_rows(0,0));
   assert(silk_rows(150,255)>silk_rows(150,0)+height/10);
 
+  // Swap energy between bass and mids without changing the overall level.
+  // Identical motion and geometry should still produce distinct colors.
+  auto fall_colors=[&](int low,int mid) {
+    Effects fx;
+    fx.w=width; fx.h=height; fx.pixels=pixels.data();
+    for (int k=0;k<12;++k) fx.levels[k]=k<4 ? low : k<7 ? mid : 45;
+    fx.render(11,60);
+    return pixels;
+  };
+  auto bass_frame=fall_colors(175,55);
+  auto mid_frame=fall_colors(55,175);
+  int changed=0;
+  for (size_t i=0;i<pixels.size();++i) {
+    assert(bool(bass_frame[i])==bool(mid_frame[i]));
+    if (bass_frame[i]!=mid_frame[i]) ++changed;
+  }
+  assert(changed>width*height/20);
+
   Effects fx;
   fx.w=width; fx.h=height; fx.pixels=pixels.data();
+  for (auto &v:fx.levels) v=40;
+  fx.render(11,60);
+  assert(fx.fall_surge==0);
+  for (auto &v:fx.levels) v=150;
+  fx.render(11,60);
+  assert(fx.fall_surge>0);
+  for (int f=0;f<8;++f) fx.render(11,60);
+  assert(fx.fall_surge==0);
+
   for (int frame=0;frame<32;++frame) {
     for (int k=0;k<12;k++) fx.levels[k]=(frame*19+k*31)%256;
     fx.flash=frame%8?0:255;

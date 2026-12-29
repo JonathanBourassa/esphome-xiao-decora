@@ -311,47 +311,59 @@ struct Effects {
     n=(n^(n>>15))*0x846ca68bu;
     return n^(n>>16);
   }
-  // Light Fall: vertical strands turn outwards, then follow straight rays.
-  // Sample the curve in perspective so the tips accelerate towards the viewer.
+  // Light Fall. Only the highlights travel with time. The spectrum sets
+  // each strand's hue, and a fast rise briefly warms the outer strands.
   uint32_t fall_phase{};
+  int fall_previous{}, fall_surge{};
   void light_fall(int dt) {
     clear();
-    const int kick=bass()+flash;
-    fall_phase+=dt*(34+kick/6);
+    const int low=(levels[1]+levels[2]+levels[3])/3;
+    const int mid=(levels[4]+levels[5]+levels[6])/3;
+    const int high=(levels[7]+levels[8]+levels[9]+levels[10]+levels[11])/5;
+    const int strength=std::min(255,(low+mid+high)/2);
+    fall_phase+=dt*(83+strength/3);
     const int motion=int(fall_phase>>9);
-    const int count=w>140?56:44;
-    const int energy=(bass()+levels[4]+levels[6]+levels[8])/4;
-    for (int i=0;i<40;++i) {
-      uint32_t seed=mix(i+83);
-      int star=28+(energy*(128+wave(i*13+motion/3)/2)/320);
-      put(seed%w,((int(seed>>16)+motion/2)&511)*h/512,rgb(star,star,star+21));
+    for (int i=0;i<75;++i) {
+      const uint32_t seed=mix(i+73);
+      const int star=36+(strength*(256+wave(i*63+motion/2))>>10);
+      put(seed%w,((int(seed>>16)+motion/24)&511)*h/512,rgb(star,star,star+20));
     }
-    for (int i=0;i<count;++i) {
-      const uint32_t seed=mix(i+13);
-      // Mirror bass around the middle. The active color fan widens on beats.
-      const int lane=2*i+1-count, radius=std::abs(lane)*256/count;
-      const int amp=levels[radius*12/256];
-      const int drive=(amp*2+energy+flash/3)/3;
-      const int hue=167+drive*(335-radius)/256;
-      const int head=(int(seed&255)+motion*(5+int(seed%4))/6)&255;
-      const int base=23+int(seed%28);
-      const int tail=94+amp/5;
-      const int side=lane*w*8/count+int((seed>>12)%11)-5;
-      const int reach=203+int(seed%61);
+
+    const int rise=fall_previous ? strength-fall_previous : 0;
+    fall_previous=strength;
+    fall_surge=std::max(fall_surge-dt/4,std::clamp((rise-9)*4,0,90));
+    const int center=std::clamp(low+bass()/2-35,50,207);
+    const int edge=std::clamp((mid+high)/2-16+fall_surge,10,130);
+    const int n=w==172 ? 33 : 27;
+    for (int i=0;i<2*n;++i) {
+      const uint32_t seed=mix(i+19);
+      // Sample the 12 bands symmetrically. The midpoint of each lane is
+      // inside the rim (r < 256), so k+1 never exceeds the last band.
+      const int r=std::abs(2*i+1-2*n)*128/n;
+      const int b=r*11, k=b>>8;
+      const int band=(levels[k]*(256-(b&255))+levels[k+1]*(b&255))>>8;
+      const int t=std::min(256,r*3);
+      int hue=167+((center*(256-t)+edge*t)>>8)+band/4
+              -std::max(0,r-115)*2/3+int(seed%53)-26;
+      hue=std::clamp(hue,164+int(seed%16),392);
+      const int head=(int(seed&255)+motion*(9+int(seed%4))/10)&255;
+      const int base=32+int((seed>>8)%48)+strength/3+band/5;
+      const int reach=r*(295+r*r/90)/256;
       int prev=0,py=0;
-      for (int j=0;j<=64;++j) {
-        const int y=j*(j+64)*(h-1)/8192;
-        const int d=std::max(0,j*(j+64)/64-20), turn=std::min(44,d);
-        const int curve=turn*turn+88*(d-turn);
-        const int width=110+curve*reach/4200;
-        const int x=w/2+side*width/4096;
-        const int distance=(head-4*j)&255;
-        const int glow=std::max(0,tail-distance)*256/tail;
-        const int light=base+drive/4+glow*(45+drive+j)/256;
+      for (int j=0;j<=56;++j) {
+        // A vertical run bends into a straight ray towards the viewer.
+        const int y=j*(j+56)*(h-1)/6272;
+        const int d=std::max(0,j*(j+56)/28-61), bend=std::min(68,d);
+        const int turn=bend*bend+136*(d-bend);
+        const int spread=r*33/100+reach*turn/15100;
+        const int x=(w-1)/2+(i<n ? -1 : 1)*((spread*w+256)/512)+(i>=n);
         if (j) {
-          if (j>36 && glow>115)
-            line(prev+1,py,x+1,y,tint(hue,light*(j-30)/32));
-          line(prev,py,x,y,tint(hue,light));
+          const int glow=std::max(0,188-((head-j*256/56)&255));
+          const int light=std::min(255,base+glow)*(145+std::min(111,j*3))/256;
+          if (j>33 && glow>20)
+            line(prev+1,py,x+1,y,tint(hue,light*(j-30)/24));
+          line(prev,py,x,y,tint(hue,light,std::max(0,glow-150)));
+          if (x < -1 || x>=w) break;
         }
         prev=x;
         py=y;
