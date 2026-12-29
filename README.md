@@ -96,7 +96,46 @@ To add a trusted Home Assistant HTTPS address for the proxy, add `decora_art_htt
 
 In Home Assistant, open the **XIAO device → Configuration → Music visualizer**. The selection survives a restart. **Disabled** is the default. It leaves the normal album view in place and disconnects both visualizer sources. Neither source uses the XIAO microphone.
 
-Choose **Sendspin** or **MilkDrop** to enable vertical swipes on Music. Swipe up from the cover to see three animated rings driven by bass, mids and treble, then a 12-band spectrum with peak markers, then the cover again. A short vertical swipe is enough. Swipe down to reverse direction. The three dots on the right show your position. The bars display levels from low to high frequencies and do not change the sound. Pause freezes the current picture. Swipe right from any view to return to Assist. Reopening Music starts on the cover.
+Choose **Sendspin** or **MilkDrop** to enable vertical swipes on Music. Swipe up to cycle through album artwork, animation and a 12-band spectrum with peak markers. Swipe down to go the other way. Swipe right to return to Assist from any music view. The EQ is a display only. It leaves the sound unchanged.
+
+Three more choices on the XIAO device page are saved across restarts. You can set them before connecting a source.
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| Default music view | Album artwork | Open Music on Album artwork, Animation or Spectrum EQ. Swiping temporarily changes the page. |
+| Animation style | Neon Rings | Pick one of the 14 designs below. The EQ has a separate page. |
+| Visualizer layout | Classic | Classic keeps the artwork-sized visual, labels and controls. Overlay puts translucent controls over the full display. Immersive fills the screen and hides the controls. |
+
+**In Immersive, tap once to reveal controls for five seconds.** A track change briefly shows the artist and title. The physical volume buttons work in every layout. To get back to the cover from Animation, swipe down once. From Spectrum EQ, swipe up once.
+
+When the source is disabled, Music opens on the cover with full controls. With a source selected, the cover stays available until live data arrives and returns if data drops out. An amber page dot marks a pending view. Swipe to a visualizer manually to see connection messages. Pausing freezes a live view.
+
+#### Animation styles
+
+The designs are drawn locally in RGB565. Thirteen take inspiration from [Vizz](https://vizz.fm/) presets and adapt their shapes and density to this screen. The traces interpret frequency levels and beats. They do not represent raw waveform samples. No Vizz account, browser or additional downloads are needed.
+
+| Log ID | Animation style | Vizz reference | Portrait effect |
+| --- | --- | --- | --- |
+| 0 | Neon Rings | Original | Three glowing loops follow bass, mids and treble. |
+| 1 | Golden Ripples | Equalizer Rings 9 | Tilted gold rings dissolve into dots on navy. |
+| 2 | Wireframe Tunnel | Audio Tunnel 8 | Violet and pink polygon rings twist into the distance. |
+| 3 | Twin Waves | Nostalgia 1 | Two vertical traces, rotated 90°, with color cycling and inward trails. |
+| 4 | Prism Falls | Nostalgia 4 | White peaks rise from below in a shifting cone of light. |
+| 5 | Drift | Nostalgia 7 | A single color-cycling trace, rotated 90°, leaves rippling echoes. |
+| 6 | Wave Tiles | Wavy Form 3 | Pairs of bright waves repeat down the screen. |
+| 7 | Silk Ribbon | Wavy Form 4 | A tight bundle of fine lines opens and folds. |
+| 8 | Kaleidoscope | Wavy Form 5 | Dots form a radial, six-fold pattern against deep red. |
+| 9 | Cascade | Wavy Form 7 | Stacked waves ripple through a colored cascade. |
+| 10 | Ember | Wavy Form 12 | Warm gold and copper contours drift across a dark background. |
+| 11 | Light Fall | Light Fall 2 | Blue star trails fan out as they fall. |
+| 12 | Particle Dance | Particle Dance 2 | Bright particles drift independently and bloom on bass peaks. |
+| 13 | Dot Grid | Dot Grid 4 | A glowing red lattice twists and ripples, rotated 90°. |
+
+#### Testing on a panel
+
+Play the same track with each layout. Try short up and down swipes over the middle and near the top, then check pause, resume and a track change. In Immersive, a swipe should leave controls hidden. A tap should reveal them without issuing a playback command.
+
+After ten seconds of uninterrupted rendering, ESPHome logs a `decora.viz` line with the style ID (−1 for EQ), canvas dimensions, frames generated per second, average and maximum drawing time in microseconds, and longest interval between generated frames in milliseconds. Display transfer and touch latency are separate from drawing time. A 172 × 320 canvas uses one reusable 107.5 KiB PSRAM buffer.
 
 #### Sendspin
 
@@ -120,7 +159,7 @@ decora_visuals:
   token: !secret decora_ma_token
 ```
 
-4. Install wirelessly, then select **MilkDrop**. For the native Home Assistant output, leave **MilkDrop player ID** empty to use the linked satellite speaker entity ID. For other outputs enter the exact player ID from Music Assistant. With MilkDrop selected, the panel connects when the player starts buffering or playing. It keeps receiving data across screen changes, so network traffic continues on Assist and History during playback. Pausing, stopping or choosing **Disabled** closes the connection. The XIAO runs the MilkDrop connection and frequency analysis on the other CPU core. It samples fewer waveforms while the cover is visible and resumes full analysis on the rings or spectrum. Timing depends on the position reported by the player.
+4. Install wirelessly, then select **MilkDrop**. For the native Home Assistant output, leave **MilkDrop player ID** empty to use the linked satellite speaker entity ID. For other outputs enter the exact player ID from Music Assistant. With MilkDrop selected, the panel connects when the player starts buffering or playing. It keeps receiving data across screen changes, so network traffic continues on Assist and History during playback. Pausing, stopping or choosing **Disabled** closes the connection. The XIAO runs the MilkDrop connection and frequency analysis on the other CPU core. It samples fewer waveforms while the cover is visible and resumes full analysis on the animation or spectrum. Timing depends on the position reported by the player.
 
 If you swipe before the first frame is ready, the amber dot marks the requested view. The cover or vinyl stays visible until the view opens automatically. Swipe back to the cover to cancel the request. After 12 seconds without a frame, **Waiting for data** appears. Connection and configuration errors appear immediately.
 
@@ -187,7 +226,7 @@ Download [update.html](update.html) and open it locally. Enter the existing devi
 
 ## Link devices
 
-**0.11.5** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
+**0.12.0** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
 
 1. In Home Assistant, assign the XIAO to the same **Area** as your voice satellite. If you used the old Decora blueprint, disable its automation.
 2. Under **Settings → Devices & services → ESPHome**, select the gear beside the XIAO entry. Enable **Allow the device to perform Home Assistant actions** and submit. Only grant this access to a panel you trust. [About this permission](https://www.home-assistant.io/integrations/esphome/#options)
@@ -204,7 +243,7 @@ Tap the gear in the top-right corner to return to setup. On Music, you can swipe
 
 On the Home Assistant device page, **Configuration → Language** switches between French and English. **Diagnostic → Device links** shows the connection status. For manual setup, enter entity IDs under **Configuration** and press **Apply device links**. Commands pause while edits are pending.
 
-The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.11.5 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
+The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.12.0 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
 
 [Decora files (MIT)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Firmware source and licenses (includes GPLv3 ESPHome runtime)](xiao-decora-0.2.0-source.zip)
 

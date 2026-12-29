@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.11.5"
+    version: "0.12.0"
   on_boot:
     priority: 350
     then:
@@ -100,7 +100,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/JonathanBourassa/esphome-xiao-decora.git
-      ref: 2e52f98848f0a7de69e8d83acba0147693862d7e
+      ref: 4c40bc8bc985f72f9bd73a335a318d515531c06d
     refresh: never
     components: [decora_visuals]
 sendspin:
@@ -411,6 +411,33 @@ select:
     entity_category: config
     options: ["Disabled", "MilkDrop", "Sendspin"]
     initial_option: "Disabled"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: music_default
+    name: Default music view
+    icon: mdi:view-dashboard
+    entity_category: config
+    options: ["Album artwork","Animation","Spectrum EQ"]
+    initial_option: "Album artwork"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: music_layout
+    name: Visualizer layout
+    icon: mdi:fit-to-screen
+    entity_category: config
+    options: ["Classic","Overlay","Immersive"]
+    initial_option: "Classic"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: music_effect
+    name: Animation style
+    icon: mdi:waveform
+    entity_category: config
+    options: ["Neon Rings","Golden Ripples","Wireframe Tunnel","Twin Waves","Prism Falls","Drift","Wave Tiles","Silk Ribbon","Kaleidoscope","Cascade","Ember","Light Fall","Particle Dance","Dot Grid"]
+    initial_option: "Neon Rings"
     optimistic: true
     restore_value: true
   - platform: template
@@ -1357,8 +1384,8 @@ script:
                     continue;
                   }
                   if (!strcmp(lv_label_get_text(obj), "MUSIC ASSISTANT")) lv_obj_set_hidden(obj, true);
-                  else if (y == 88) lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 175);  // artist
-                  else if (y == 55) lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 198);  // song
+                  else if (y == 88) { visuals.artist = obj; lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 175); }  // artist
+                  else if (y == 55) { visuals.song = obj; lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 198); }  // song
                   else {
                     lv_obj_set_width(obj, 106);
                     lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, 13);  // playback state
@@ -1408,7 +1435,13 @@ script:
               lv_obj_set_parent(id(cover_image), sleeve);
               lv_obj_set_parent(id(spin_cover), sleeve);
               lv_obj_center(id(spin_cover));
+              visuals.gear = gear;
               visuals.begin(music);
+              watch_swipe(visuals.panel, true);
+              lv_obj_add_event_cb(visuals.panel, [](lv_event_t *e) {
+                auto *self = static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                if (!self->moved) self->visuals.tap(millis());
+              }, LV_EVENT_CLICKED, this);
               // Letterbox non-square art without letting the record show through.
               lv_obj_set_size(id(cover_image), 140, 140);
               lv_obj_set_style_bg_color(id(cover_image), lv_color_hex(0x10263D), 0);
@@ -1427,8 +1460,10 @@ script:
                 auto *view = lv_obj_get_child(screen, i);
                 if (view == wifi) continue;
                 if (lv_obj_check_type(view, &lv_label_class)) {
-                  if (!strcmp(lv_label_get_text(view), "VOL"))
+                  if (!strcmp(lv_label_get_text(view), "VOL")) {
+                    visuals.volume = view;
                     lv_obj_align(view, LV_ALIGN_TOP_MID, 0, 296);
+                  }
                   continue;
                 }
                 for (uint32_t j = 0; j < lv_obj_get_child_count(view); ++j) {
@@ -1453,6 +1488,7 @@ script:
                   if (!lv_obj_check_type(label, &lv_label_class)) continue;
                   int y = lv_obj_get_y(obj);
                   if (y == 148) {
+                    if (visuals.count < 3) visuals.keys[visuals.count++] = obj;
                     music = view;
                     lv_obj_set_y(obj, 230);
                     lv_obj_set_height(obj, 55);
@@ -1496,6 +1532,9 @@ script:
                 const auto source=id(visual_source).current_option();
                 const int selected=source=="MilkDrop" ? 1 : (source=="Sendspin" ? 2 : 0);
                 visuals.update(*id(visual_feed), selected,
+                    id(music_default).active_index().value_or(0),
+                    id(music_layout).active_index().value_or(0),
+                    id(music_effect).active_index().value_or(0),
                   !lv_obj_is_hidden(music) && lv_obj_is_hidden(wifi) && !id(link_open) && id(talk_phase).empty(),
                   id(record_playing), id(player_buffering), id(ui_language).current_option()=="English",
                   id(milkdrop_player).state.empty() ? id(speaker_target).state : id(milkdrop_player).state, now);
