@@ -6,7 +6,7 @@ esphome:
     - <atomic>
   project:
     name: jonathanbourassa.xiao_decora
-    version: "0.12.3"
+    version: "0.12.4"
   on_boot:
     priority: 350
     then:
@@ -1523,6 +1523,12 @@ script:
               music_input.owner = this;
               music_input.pointer = id(panel_pointer).get_drv();
               id(touch).register_listener(&music_input);
+              // A swipe can cross the display entirely within a single frame.
+              lv_display_add_event_cb(lv_display_get_default(), [](lv_event_t *e) {
+                auto *self=static_cast<VolumeKeys *>(lv_event_get_user_data(e));
+                if (self->visuals.expanded && self->music_input.interactive())
+                  id(touch).sample_between_strips();
+              }, LV_EVENT_FLUSH_FINISH, this);
               ap_note = lv_label_create(wifi);
               lv_obj_set_style_text_font(ap_note, &lv_font_unscii_8, 0);
               lv_obj_set_style_text_color(ap_note, lv_color_hex(0x80ffff), 0);

@@ -69,9 +69,13 @@ int main(){
  step(3200);assert(v.layer==1);
  playing=false;int t=v.time_ms;step();assert(!feed.active && v.live && v.time_ms==unsigned(t));
  playing=true;step();assert(feed.active && v.time_ms>unsigned(t));
- auto swipe=[&](int dy){
+ auto swipe=[&](int dy,int hold_ms=0){
    const int from=v.page;
    v.start_touch(now);
+   if(hold_ms){
+     step(hold_ms);
+     assert(v.page==from && !v.tapped);
+   }
    assert(!v.move_touch(3,dy));
    assert(v.block_click() && v.page==1-from);
    step();
@@ -86,7 +90,12 @@ int main(){
      assert(v.layer==(layout==0?0:layout==1?3:1));
      for(auto *tick:v.ticks) assert(lv_obj_is_hidden(tick)==(style!=MusicViews::SPECTRUM_EQ));
      for(int dir:{-1,1}){
-       swipe(dir*16);
+       // Starting from an edge or holding in the middle must reach the
+       // same cover, without revealing a temporary overlay on release.
+       swipe(dir*319);
+       assert(!v.page && !v.expanded);
+       swipe(-dir*16);
+       swipe(dir*120,1000);
        step(5500);
        assert(v.showing_cover() && !v.page && !v.expanded && !v.live);
        assert(lv_obj_is_hidden(v.panel) && !lv_obj_is_hidden(v.gear) && feed.active);

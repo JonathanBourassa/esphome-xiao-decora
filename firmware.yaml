@@ -16,7 +16,9 @@ esphome:
 
 external_components:
   - source: github://JonathanBourassa/esphome-xiao-decora@7fa89734825ceb368c2a10203b10b979fb11da71
-    components: [axs5106l, decora_ui]
+    components: [decora_ui]
+  - source: github://JonathanBourassa/esphome-xiao-decora@112cc91fec0fe50a31b4c8d7e19846548377d82c
+    components: [axs5106l]
 decora_ui:
   radio_id: radio
   manage_ota: true
