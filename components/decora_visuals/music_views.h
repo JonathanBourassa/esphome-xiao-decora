@@ -4,19 +4,18 @@
 #include <cmath>
 #include <string>
 #include "bands.h"
+#include "effects.h"
 
 namespace esphome::decora_visuals {
-struct MusicViews {
+struct MusicViews : Effects {
   int page{}, source{}, last_page{-1};
   lv_obj_t *panel{}, *canvas{}, *message{}, *dots[3]{}, *ticks[4]{};
-  uint16_t *pixels{};
-  uint32_t drawn{};
-  int levels[12]{}, peaks[12]{}, flash{};
-  float phase{};
-  bool live{}, waiting{}, pending{};
-  uint32_t wait_since{};
+  lv_obj_t *artist{}, *song{}, *gear{}, *volume{}, *keys[3]{}, *shade{};
+  int count{}, layout{}, style{}, preferred{}, layer{-1};
+  bool live{}, pending{}, expanded{}, entered{}, manual{}, tapped{}, have_track{};
+  uint32_t drawn{}, tapped_at{}, track_at{}, sampled{}, frames{}, total_us{}, worst_us{}, gap{};
+  std::string notice, last_track, last_artist;
   bool showing_cover() const { return !page || pending; }
-  std::string notice;
 
   void begin(lv_obj_t *music) {
     panel=lv_obj_create(music);
@@ -33,12 +32,17 @@ struct MusicViews {
     canvas=lv_canvas_create(panel);
     lv_obj_set_clickable(canvas,false);
     lv_obj_set_hidden(canvas,true);
-    message=lv_label_create(panel);
+    // Keep status and pairing prompts readable over the fallback sleeve.
+    message=lv_label_create(music);
+    lv_obj_set_style_bg_color(message,lv_color_hex(0x041024),0);
+    lv_obj_set_style_bg_opa(message,LV_OPA_90,0);
+    lv_obj_set_style_pad_all(message,5,0);
+    lv_obj_set_style_radius(message,5,0);
     lv_obj_set_style_text_font(message,&lv_font_unscii_8,0);
     lv_obj_set_style_text_align(message,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_style_text_line_space(message,6,0);
     lv_obj_set_style_text_color(message,lv_color_hex(0x9DEAFF),0);
-    lv_obj_center(message);
+    lv_obj_align(message,LV_ALIGN_TOP_MID,0,120);
     lv_obj_set_hidden(message,true);
     for (int i=0;i<3;++i) {
       auto *d=dots[i]=lv_obj_create(music);
@@ -51,6 +55,15 @@ struct MusicViews {
       lv_obj_set_scrollable(d,false);
       lv_obj_set_hidden(d,true);
     }
+    shade=lv_obj_create(music);
+    lv_obj_remove_style_all(shade);
+    lv_obj_set_size(shade,172,151);
+    lv_obj_align(shade,LV_ALIGN_BOTTOM_MID,0,0);
+    lv_obj_set_style_bg_color(shade,lv_color_hex(0x020917),0);
+    lv_obj_set_style_bg_opa(shade,LV_OPA_60,0);
+    lv_obj_set_clickable(shade,false);
+    lv_obj_set_scrollable(shade,false);
+    lv_obj_set_hidden(shade,true);
     const char *labels[]={"63","250","1K","4K"};
     for (int i=0;i<4;++i) {
       auto *l=ticks[i]=lv_label_create(panel);
@@ -61,107 +74,108 @@ struct MusicViews {
       lv_obj_set_hidden(l,true);
     }
   }
-  void cycle(int step) { if (source) page=(page+3+step)%3; }
-
-  static uint16_t rgb(unsigned r,unsigned g,unsigned b) {
-    return ((r&248)<<8)|((g&252)<<3)|(b>>3);
+  void cycle(int step) {
+    if (!source) return;
+    page=(page+3+step)%3;
+    manual=true;
+    tapped=false;
+    have_track=false;
   }
-  void equalizer() {
-    for (int i=0;i<12;++i) {
-      const int x=6+i*11;
-      for (int j=0;j<19;++j) {
-        const int y=115-j*6;
-        // Sea green through sky blue, violet and hot pink, with a floating peak.
-        const int t=std::max(0,j-9);
-        uint16_t c=rgb(17,37,58);
-        if (j*255<levels[i]*19)
-          c=rgb(25+24*t,235-std::min(j*11,170),165+std::min(10*j,90)-t*t);
-        if (peaks[i]>0 && j==(peaks[i]*18+127)/255) c=rgb(220,255,250);
-        for (int row=0;row<4;row++) {
-          int inset=row==0 || row==3;
-          std::fill_n(pixels+(y+row)*140+x+inset,8-2*inset,c);
-        }
+  void tap(uint32_t now) {
+    if (expanded && layout==2) { tapped=true; tapped_at=now; }
+  }
+  void present(bool full,uint32_t now) {
+    if (full && layout==2 && song && artist) {
+      const char *title=lv_label_get_text(song), *by=lv_label_get_text(artist);
+      if (last_track!=title || last_artist!=by) {
+        if (have_track) track_at=now;
+        last_track=title;
+        last_artist=by;
       }
+      if (!have_track) {have_track=true; track_at=now-3000;}
+    }
+    // Keep the existing callbacks, hit areas, translations and scrolling labels.
+    // Only change stacking when a layer actually appears or disappears.
+    if (now-tapped_at>=5000) tapped=false;
+    const int target=!full ? 0 : layout==1 || tapped ? 3 :
+                     have_track && now-track_at<3000 ? 2 : 1;
+    if (target==layer) return;
+    layer=target;
+    expanded=full;
+    lv_obj_set_clickable(panel,full);
+    lv_obj_move_foreground(panel);
+    if (gear) lv_obj_set_hidden(gear,full && target!=3);
+    if (volume) lv_obj_set_hidden(volume,full && target!=3);
+    lv_obj_set_hidden(shade,target<2);
+    if (target>=2) {
+      lv_obj_set_height(shade,target==2?57:151);
+      lv_obj_set_y(shade,target==2?-94:0);
+      lv_obj_move_foreground(shade);
+      if (artist) lv_obj_move_foreground(artist);
+      if (song) lv_obj_move_foreground(song);
+    }
+    for (auto *key:keys) if (key) {
+      lv_obj_set_style_bg_opa(key,full?LV_OPA_70:LV_OPA_COVER,0);
+      if (target==3) lv_obj_move_foreground(key);
     }
   }
-  void orbit() {
-    // Three ribbons react independently to bass, mids and treble.
-    const float low=(levels[0]+levels[1]+levels[2])/765.f;
-    const float mid=(levels[4]+levels[5]+levels[6])/765.f;
-    const float high=(levels[8]+levels[9]+levels[10])/765.f;
-    const float energy=low+mid+high;
-    if (energy==0 && !flash) return;
-    phase=fmodf(phase+0.025f+0.065f*low,6.2831853f);
-    for (int i=0;i<400;++i) {
-      const float a=i*(6.2831853f/400);
-      const float x=cosf(a),y=sinf(a);
-      const float swell=low*10*sinf(3*a+phase)+mid*6*cosf(5*a-2*phase);
-      const float ripple=high*4*sinf(9*a+3*phase);
-      const float r=34+8*low+flash*.025f;
-      const float pos[]={r+swell+ripple, r+5-swell*.55f+ripple, r-7+swell*.65f-ripple};
-      for (int band=0;band<3;band++) {
-        const float radius=std::clamp(pos[band],8.f,62.f);
-        for (int j=-5;j<=5;j++) {
-          const int px=int(70+x*(radius+j)),py=int(70+y*(radius+j));
-          auto &p=pixels[py*140+px];
-          const int strength=230/(1+j*j);
-          const int red=band==1 ? strength : (band==0 ? strength/7 : strength/5);
-          const int green=band==1 ? strength/3 : (band==0 ? strength : strength*3/5);
-          const int blue=band==2 ? strength : strength*4/5;
-          p=rgb(std::max<int>((p>>8)&248,red),std::max<int>((p>>3)&252,green),std::max<int>((p<<3)&248,blue));
-        }
-      }
-      if (i%10==0) {
-        const float dist=52+high*14*fabsf(sinf(i*1.7f+phase*2));
-        pixels[int(70+y*dist)*140+int(70+x*dist)]=rgb(90,135+flash/3,217);
-      }
-    }
-    for (int y=-10;y<=10;++y) for (int x=-10;x<=10;++x) {
-      if (x*x+y*y<6+flash/4+12*low) pixels[(70+y)*140+70+x]=rgb(128+flash/2,243,255);
-    }
+  void configure_canvas(bool full) {
+    int width=full?172:140;
+    if (w==width && attached) return;
+    w=width;
+    h=full?320:140;
+    lv_obj_set_size(panel,w,h);
+    lv_obj_align(panel,LV_ALIGN_TOP_MID,0,full?0:30);
+    lv_obj_set_style_radius(panel,full?0:9,0);
+    lv_obj_set_style_clip_corner(panel,!full,0);
+    lv_canvas_set_buffer(canvas,pixels,w,h,LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_hidden(canvas,false);
+    for (int i=0;i<4;++i)
+      lv_obj_align(ticks[i],LV_ALIGN_TOP_MID,(w-8)/12*(3*i-5),h-15);
+    attached=true;
   }
-  void update(Visuals &feed, int selected, bool visible, bool playing, bool buffering, bool en,
+  bool attached{};
+  void update(Visuals &feed, int selected, int start, int size, int effect,
+              bool visible, bool playing, bool buffering, bool en,
               const std::string &player, uint32_t now) {
-    if (source!=selected || (!visible && page)) {
+    if (source!=selected || visible!=entered || preferred!=start) {
+      entered=visible;
+      preferred=start;
       source=selected;
-      page=0;
+      page=source && visible ? start : 0;
+      manual=tapped=have_track=pending=live=false;
       last_page=-1;
-      live=waiting=pending=false;
     }
-    // Subscribe as soon as the player buffers. Navigation and transient
-    // buffering must not cancel a handshake or a live subscription.
+    if (style!=effect || layout!=size) {
+      style=effect;
+      layout=size;
+      tapped=have_track=false;
+      last_page=-1;
+    }
     const bool milk=source==Visuals::MILK && (playing || buffering);
     feed.select(Visuals::Source(source),milk || (visible && playing && page),player,showing_cover());
     if (!panel) return;
-    // A swipe selects the destination immediately. Keep the actual cover
-    // visible during startup, and show genuine errors without a grace period.
-    Visuals::Snapshot data{};
-    if (page && ((last_page==page && now-drawn<46) || !feed.try_read(data))) return;
-    const bool warming=page && milk && data.state==Visuals::WAITING;
-    if (warming && !waiting) wait_since=now;
-    waiting=warming;
-    const bool hold=waiting && now-wait_since<12000;
-    const bool changed=last_page!=page || hold!=pending;
-    if (changed) {
-      last_page=page;
-      pending=hold;
-      lv_obj_set_hidden(panel,showing_cover());
-      for (int i=0;i<3;i++) {
-        lv_obj_set_hidden(dots[i],!source);
-        lv_obj_set_style_bg_color(dots[i],lv_color_hex(i!=page ? 0x345570 : pending ? 0xFFC766 : 0x68F3C0),0);
-      }
-      if (showing_cover()) live=false;
+    if (last_page!=page) {
+      frames=0;
+      live=false;
     }
-    if (!page) return;
-    drawn=now;
-    if (pending) return;
+    if (expanded && page && visible) present(true,now);
+    Visuals::Snapshot data{};
+    if (page && last_page==page && now-drawn<(layout?60u:46u)) return;
+    if (page && !feed.try_read(data)) return;
+    if (page && !playing && live && feed.code.empty()) {
+      drawn=now;
+      frames=0;
+      return;
+    }
     std::string msg;
-    if (source==Visuals::SPIN && !feed.code.empty()) msg="SENDSPIN\n"+feed.code;
-    else if (!playing && !milk) {
-      if (!changed && live && notice.empty()) return;
-      msg=en ? "Play music" : "Lancer musique";
-    } else if (data.state!=Visuals::LIVE) {
-      switch (data.state) {
+    bool ready=page && playing && data.state==Visuals::LIVE;
+    if (page && source==Visuals::SPIN && !feed.code.empty()) {
+      msg="SENDSPIN\n"+feed.code;
+      ready=false;
+    } else if (page && !ready && manual) {
+      if (!playing && !buffering) msg=en?"Play music":"Lancer musique";
+      else switch (data.state) {
         case Visuals::CONFIG: msg=en?"MilkDrop\nSet URL + token":"MilkDrop\nURL + jeton"; break;
         case Visuals::AUTH: msg=en?"MilkDrop\nCheck token":"MilkDrop\nVerifier jeton"; break;
         case Visuals::NETWORK: msg=en?"MilkDrop\nCheck server":"MilkDrop\nVerifier serveur"; break;
@@ -171,19 +185,29 @@ struct MusicViews {
                                            (en?"MilkDrop\nWaiting for data":"MilkDrop\nEn attente");
       }
     }
-    if (msg.empty() && !pixels) {
-      pixels=static_cast<uint16_t *>(heap_caps_aligned_alloc(64,140*140*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-      if (pixels) lv_canvas_set_buffer(canvas,pixels,140,140,LV_COLOR_FORMAT_RGB565);
-      else msg=en?"Low memory":"Memoire faible";
+    if (ready && !pixels) {
+      pixels=static_cast<uint16_t *>(heap_caps_aligned_alloc(64,172*320*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+      if (!pixels) {ready=false; msg=en?"Low memory":"Memoire faible";}
     }
-    if (changed || msg!=notice) {
+    if (last_page!=page || ready!=live || msg!=notice) {
+      last_page=page;
+      pending=page && !ready;
       notice=msg;
+      lv_obj_set_hidden(panel,!ready);
       lv_label_set_text(message,msg.c_str());
       lv_obj_set_hidden(message,msg.empty());
-      lv_obj_set_hidden(canvas,!msg.empty());
-      for (auto *l:ticks) lv_obj_set_hidden(l,page!=2 || !msg.empty());
+      for (int i=0;i<3;++i) {
+        lv_obj_set_hidden(dots[i],!source || (ready && layout));
+        lv_obj_set_style_bg_color(dots[i],lv_color_hex(i!=page?0x345570:pending?0xFFC766:0x68F3C0),0);
+      }
+      for (auto *l:ticks) lv_obj_set_hidden(l,page!=2);
+      if (ready) configure_canvas(layout!=0);
+      present(ready && layout,now);
     }
-    if (!msg.empty()) {live=false;return;}
+    const uint32_t elapsed=now-drawn;
+    drawn=now;
+    if (!ready) {live=false; frames=0; return;}
+    const int64_t before=esp_timer_get_time();
     flash=data.beat ? 255 : std::max(0,flash-38);
     for (int i=0;i<12;++i) {
       int v=data.bands[i];
@@ -191,10 +215,21 @@ struct MusicViews {
       levels[i]=live ? std::max(v,levels[i]-19) : v;
       peaks[i]=live ? std::max(levels[i],peaks[i]-7) : v;
     }
+    render(page==1?style:-1, live?std::min<uint32_t>(100,elapsed):50u);
     live=true;
-    std::fill_n(pixels,140*140,rgb(6,15,32));
-    if (page==1) orbit(); else equalizer();
     lv_obj_invalidate(canvas);
+    const uint32_t cost=esp_timer_get_time()-before;
+    if (!frames) {sampled=now; total_us=worst_us=gap=0;}
+    else gap=std::max(gap,elapsed);
+    ++frames;
+    total_us+=cost;
+    worst_us=std::max(worst_us,cost);
+    if (now-sampled>=10000) {
+      ESP_LOGI("decora.viz","Style %d %dx%d, %.1f fps, draw avg/max %u/%u us, longest interval %u ms",
+               page==1?style:-1,w,h,(frames-1)*1000.f/(now-sampled),
+               unsigned(total_us/frames),unsigned(worst_us),unsigned(gap));
+      frames=0;
+    }
   }
 };
 }  // namespace esphome::decora_visuals
