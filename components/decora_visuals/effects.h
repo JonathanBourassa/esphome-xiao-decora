@@ -199,7 +199,62 @@ struct Effects {
     }
   }
 
-  // Five Wavy Form compositions. Sample fewer ribbons on the narrow panel
+  // Q12 phase accumulates speed instead of multiplying elapsed time by
+  // changing levels. A kick can accelerate the sweep without jumping phase.
+  uint32_t silk_phase{};
+  void silk_ribbon(int dt) {
+    clear(rgb(20,20,20));
+    const int low=bass();
+    const int mid=(levels[3]+levels[4]+levels[5]+levels[6]+levels[7])/5;
+    const int high=(levels[8]+levels[9]+levels[10]+levels[11])/4;
+    silk_phase+=dt*(2*low+mid+flash);
+    const int angle=(silk_phase>>12)&255;
+    // One envelope per column. A soft colored skirt follows each edge
+    // while the bright threads inside twist and cross independently.
+    const int energy=(low+mid+high)/3;
+    const int twist=14+mid/10+flash/14;
+    const int halo=h*(24+energy/4+flash/10)/512;
+    int prev[24]{};
+    for (int x=0;x<w;++x) {
+      const int k=std::min(10,x*11/w), frac=x*11-k*w;
+      const int local=(levels[k]*(w-frac)+levels[k+1]*frac)/w;
+      const int pos=x*256/w;
+      const int power=(2*low+local)/3;
+      const int amplitude=44+power*(665-power)/295+flash/3;
+      const int detail=wave(pos*5-2*angle)*high/8;
+      const int fold=std::abs(wave(2*pos+angle));
+      const int span=3+h*(22+mid/2+flash/4)*(82+fold)/490000;
+      const int hue=energy*(112+wave(pos+angle)/6)/160+local/10;
+      const int light=126+local/3+flash/5;
+      int top=h,bottom=0,points[24];
+      for (int i=0;i<24;++i) {
+        const int a=angle+(i-12)*twist/12;
+        const int thread=wave(pos+a)+wave(pos*2-a)/2;
+        const int ripple=wave(6*pos+3*a)*high/12;
+        const int y=h/2+((thread*amplitude+detail+ripple)*h)/560000+
+                    span*wave(pos*2+angle+i*11)/256;
+        top=std::min(top,y);
+        bottom=std::max(bottom,y);
+        points[i]=y;
+      }
+      // Fit the glow to the actual edges, even where strands cross over.
+      const auto core=tint(hue,light,light/3);
+      for (int y=top;y<=bottom;++y) put(x,y,core);
+      for (int j=0;j<halo;++j) {
+        const int t=(halo-j)*256/halo;
+        const auto glow=tint(hue,22+(light*t*t>>16),18);
+        put(x,top-1-j,glow);
+        put(x,bottom+1+j,glow);
+      }
+      const auto silk=tint(hue,235+flash/6,155+energy/4+flash/7);
+      const auto sheen=tint(hue,255,208+flash/6);
+      for (int i=0;i<24;++i) {
+        if (x) line(x-1,prev[i],x,points[i],(i%4)==0?sheen:silk);
+        prev[i]=points[i];
+      }
+    }
+  }
+  // Other Wavy Form compositions. Sample fewer ribbons on the narrow panel
   // so a bright band still has visible gaps between contours.
   void ribbons(int style,int t) {
     const int hue=int(time_ms/510);
@@ -217,18 +272,18 @@ struct Effects {
       }
       return;
     }
-    const bool tiles=style==6, silk=style==7, ember=style==10;
-    clear(tiles?0:silk?rgb(20,20,20):ember?rgb(51,30,27):rgb(36,6,10));
-    int count=tiles?(h>140?8:4):silk?32:ember?72:38;
+    const bool tiles=style==6, ember=style==10;
+    clear(tiles?0:ember?rgb(51,30,27):rgb(36,6,10));
+    int count=tiles?(h>140?8:4):ember?72:38;
     for (int i=0;i<count;++i) {
       int center=(2*i+1)*h/(count*2);
-      int offset=tiles?0:silk?i*2:ember?i*3:i*6;
+      int offset=tiles?0:ember?i*3:i*6;
       int speed=ember?t/3:tiles?t:t*2;
       int depth=std::abs(count/2-i)*2*100/count;
       int light=130+levels[i%12]/2;
       int prev=0;
       auto c=ember?tint(5+i*23/count,light-depth/2,i/2):
-             tint(hue+(tiles?i*21:silk?139+i:231+i/2),light,tiles?120:silk?52:10);
+             tint(hue+(tiles?i*21:231+i/2),light,tiles?120:10);
       for (int x=0;x<=w;x+=2) {
         int k=std::min(11,x*12/w);
         int pos=x*256/w;
@@ -237,8 +292,7 @@ struct Effects {
         int smooth=(levels[k]*(w-frac)+levels[std::min(11,k+1)]*frac)/w;
         int amp=smooth+bass()/2+60;
         int y=center;
-        if (silk) y=h/2+v*(180+amp)*h/425000+(i-16)*h/196;
-        else if (tiles) y+=v*amp/(count*420);
+        if (tiles) y+=v*amp/(count*420);
         else if (ember) y+=(v+wave(pos*3+offset*2+t/2)/3)*(65+amp/4)*h/350000;
         else y+=v*amp*h/525000+wave(pos*3+offset-t)*h/5000;
         if (x) {
@@ -257,34 +311,71 @@ struct Effects {
     n=(n^(n>>15))*0x846ca68bu;
     return n^(n>>16);
   }
-  void particles(bool fall,int t) {
+  // Light Fall: vertical strands turn outwards, then follow straight rays.
+  // Sample the curve in perspective so the tips accelerate towards the viewer.
+  uint32_t fall_phase{};
+  void light_fall(int dt) {
     clear();
-    for (unsigned i=0;i<(fall?210:360);++i) {
+    const int kick=bass()+flash;
+    fall_phase+=dt*(34+kick/6);
+    const int motion=int(fall_phase>>9);
+    const int count=w>140?56:44;
+    const int energy=(bass()+levels[4]+levels[6]+levels[8])/4;
+    for (int i=0;i<40;++i) {
+      uint32_t seed=mix(i+83);
+      int star=28+(energy*(128+wave(i*13+motion/3)/2)/320);
+      put(seed%w,((int(seed>>16)+motion/2)&511)*h/512,rgb(star,star,star+21));
+    }
+    for (int i=0;i<count;++i) {
+      const uint32_t seed=mix(i+13);
+      // Mirror bass around the middle. The active color fan widens on beats.
+      const int lane=2*i+1-count, radius=std::abs(lane)*256/count;
+      const int amp=levels[radius*12/256];
+      const int drive=(amp*2+energy+flash/3)/3;
+      const int hue=167+drive*(335-radius)/256;
+      const int head=(int(seed&255)+motion*(5+int(seed%4))/6)&255;
+      const int base=23+int(seed%28);
+      const int tail=94+amp/5;
+      const int side=lane*w*8/count+int((seed>>12)%11)-5;
+      const int reach=203+int(seed%61);
+      int prev=0,py=0;
+      for (int j=0;j<=64;++j) {
+        const int y=j*(j+64)*(h-1)/8192;
+        const int d=std::max(0,j*(j+64)/64-20), turn=std::min(44,d);
+        const int curve=turn*turn+88*(d-turn);
+        const int width=110+curve*reach/4200;
+        const int x=w/2+side*width/4096;
+        const int distance=(head-4*j)&255;
+        const int glow=std::max(0,tail-distance)*256/tail;
+        const int light=base+drive/4+glow*(45+drive+j)/256;
+        if (j) {
+          if (j>36 && glow>115)
+            line(prev+1,py,x+1,y,tint(hue,light*(j-30)/32));
+          line(prev,py,x,y,tint(hue,light));
+        }
+        prev=x;
+        py=y;
+      }
+    }
+  }
+  void particles(int t) {
+    clear();
+    for (unsigned i=0;i<360;++i) {
       uint32_t seed=mix(i+13);
       int hue=int(time_ms/600)+int(seed&255);
       int amp=levels[i%12], a=(seed>>8)&255;
-      if (fall) {
-        int z=(a+(time_ms/(4+i%17)))&255;
-        int x=w/2+(int(seed%w)-w/2)*(125+z)/300+wave(a+t/3+z/3)/20;
-        int y=z*h/256;
-        int trail=3+z/18+amp/20;
-        for (int j=trail;j>0;--j)
-          put(x+(w/2-x)*j/330,y-j,tint(149+amp/14,(trail-j)*(95+z*2/3)/trail));
-        put(x,y,tint(149+amp/14,220+z/2,100+z/2));
-      } else {
-        int ang=a+t/(3+i%5);
-        int x=(int(seed%w)+wave(ang)*(10+amp/12)/256+w)%w;
-        int y=(int((seed>>16)%h)+wave(ang+60)*(12+amp/11)/256+h)%h;
-        int r=1+(amp+bass()+flash+int(i%100))/350;
-        if (r>1) {
-          const auto glow=tint(hue,100,45);
-          for (int j=1;j<r;++j) {
-            put(x-j,y,glow); put(x+j,y,glow);
-            put(x,y+j,glow); put(x,y-j,glow);
-          }
+      int ang=a+t/(3+i%5);
+      int x=(int(seed%w)+wave(ang)*(10+amp/12)/256+w)%w;
+      int y=(int((seed>>16)%h)+wave(ang+60)*(12+amp/11)/256+h)%h;
+      int r=1+(amp+bass()+flash+int(i%100))/350;
+      if (r>1) {
+        const auto glow=tint(hue,100,45);
+        for (int j=1;j<r;++j) {
+          put(x-j,y,glow); put(x+j,y,glow);
+          put(x,y+j,glow); put(x,y-j,glow);
         }
-        put(x,y,tint(hue,193+amp/3,165+amp/3));
       }
+      put(x,y,tint(hue,193+amp/3,165+amp/3));
     }
   }
   void grid(int t) {
@@ -311,8 +402,10 @@ struct Effects {
       case 1: ripples(t); break;
       case 2: tunnel(t); break;
       case 3: case 4: case 5: nostalgia(style,t); break;
-      case 6: case 7: case 8: case 9: case 10: ribbons(style,t); break;
-      case 11: case 12: particles(style==11,t); break;
+      case 7: silk_ribbon(dt); break;
+      case 6: case 8: case 9: case 10: ribbons(style,t); break;
+      case 11: light_fall(dt); break;
+      case 12: particles(t); break;
       case 13: grid(t); break;
       default: clear(rgb(6,15,32)); if (style<0) equalizer(); else orbit(dt);
     }

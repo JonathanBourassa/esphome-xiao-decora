@@ -5,9 +5,45 @@
 #include <vector>
 #include <set>
 using esphome::decora_visuals::Effects;
+// Hold time constant to distinguish sound response from free-running motion.
+static void check_dynamics(int width,int height) {
+  std::vector<uint16_t> pixels(width*height);
+  auto silk_rows=[&](int level,int beat) {
+    Effects fx;
+    fx.w=width; fx.h=height; fx.pixels=pixels.data();
+    for (auto &v:fx.levels) v=level;
+    fx.flash=beat;
+    fx.render(7,60);
+    int occupied=0;
+    for (int y=0;y<height;++y)
+      if (std::any_of(fx.pixels+y*width,fx.pixels+(y+1)*width,
+                      [](auto color){return color!=Effects::rgb(20,20,20);})) ++occupied;
+    return occupied;
+  };
+  assert(silk_rows(150,0)>2*silk_rows(0,0));
+  assert(silk_rows(150,255)>silk_rows(150,0)+height/10);
+
+  Effects fx;
+  fx.w=width; fx.h=height; fx.pixels=pixels.data();
+  for (int frame=0;frame<32;++frame) {
+    for (int k=0;k<12;k++) fx.levels[k]=(frame*19+k*31)%256;
+    fx.flash=frame%8?0:255;
+    fx.render(11,60);
+    // Trace connected paths down the frame even when highlights wrap.
+    std::vector<bool> paths(width,true), next(width);
+    for (int y=0;y<height;++y) {
+      for (int x=0;x<width;++x)
+        next[x]=pixels[y*width+x] && (paths[x] || (x && paths[x-1]) || (x+1<width && paths[x+1]));
+      paths.swap(next);
+    }
+    assert(std::count(paths.begin(),paths.end(),true)>=12);
+  }
+}
+
 int main(int argc,char**) {
   for (int width:{140,172}) {
     int height=width==140 ? 140 : 320;
+    check_dynamics(width,height);
     std::set<uint32_t> unique;
     for (int mode=-1;mode<=13;mode++) {
       Effects fx;
