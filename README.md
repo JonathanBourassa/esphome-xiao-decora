@@ -123,11 +123,11 @@ The designs are drawn locally in RGB565. Thirteen take inspiration from [Vizz](h
 | 4 | Prism Falls | Nostalgia 4 | White peaks rise from below in a shifting cone of light. |
 | 5 | Drift | Nostalgia 7 | A single color-cycling trace, rotated 90°, leaves rippling echoes. |
 | 6 | Wave Tiles | Wavy Form 3 | Pairs of bright waves repeat down the screen. |
-| 7 | Silk Ribbon | Wavy Form 4 | A tight bundle of fine lines opens and folds. |
+| 7 | Silk Ribbon | Wavy Form 4 | Bass drives a glowing woven ribbon. Beats open the folds and treble adds fine ripples. |
 | 8 | Kaleidoscope | Wavy Form 5 | Dots form a radial, six-fold pattern against deep red. |
 | 9 | Cascade | Wavy Form 7 | Stacked waves ripple through a colored cascade. |
 | 10 | Ember | Wavy Form 12 | Warm gold and copper contours drift across a dark background. |
-| 11 | Light Fall | Light Fall 2 | Blue star trails fan out as they fall. |
+| 11 | Light Fall | Light Fall 2 | Long blue strands curve outward. Moving highlights spread into a fan of color as the music builds. |
 | 12 | Particle Dance | Particle Dance 2 | Bright particles drift independently and bloom on bass peaks. |
 | 13 | Dot Grid | Dot Grid 4 | A glowing red lattice twists and ripples, rotated 90°. |
 
@@ -226,7 +226,7 @@ Download [update.html](update.html) and open it locally. Enter the existing devi
 
 ## Link devices
 
-**0.12.0** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
+**0.12.1** guides you on the XIAO touchscreen. You need a Home Assistant voice satellite and a speaker. Music Assistant and microphone mute are optional. No script, blueprint or extra integration is required for setup.
 
 1. In Home Assistant, assign the XIAO to the same **Area** as your voice satellite. If you used the old Decora blueprint, disable its automation.
 2. Under **Settings → Devices & services → ESPHome**, select the gear beside the XIAO entry. Enable **Allow the device to perform Home Assistant actions** and submit. Only grant this access to a panel you trust. [About this permission](https://www.home-assistant.io/integrations/esphome/#options)
@@ -243,7 +243,7 @@ Tap the gear in the top-right corner to return to setup. On Music, you can swipe
 
 On the Home Assistant device page, **Configuration → Language** switches between French and English. **Diagnostic → Device links** shows the connection status. For manual setup, enter entity IDs under **Configuration** and press **Apply device links**. Commands pause while edits are pending.
 
-The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.12.0 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
+The published [0.2.0 factory image](https://raw.githubusercontent.com/JonathanBourassa/esphome-xiao-decora/main/xiao-decora-0.2.0.factory.bin) uses the [legacy room blueprint](blueprints/decora.yaml). For the touchscreen wizard, use the 0.12.1 Builder configuration on a new panel or [update an installed panel](#update-an-installed-panel).
 
 [Decora files (MIT)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Firmware source and licenses (includes GPLv3 ESPHome runtime)](xiao-decora-0.2.0-source.zip)
 
